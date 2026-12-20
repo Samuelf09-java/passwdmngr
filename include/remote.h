@@ -1,6 +1,8 @@
+#pragma once
+
 #ifndef NO_CLOUD
 
-#include "storage.h" // for Account & KeyRing
+#include "datatypes.h"
 #include <stdint.h>
 #include <time.h>
 
@@ -18,10 +20,38 @@ typedef enum JobType {
 typedef void(sync_job_completion_cb)(const int, const char *, void *);
 
 typedef struct SyncJob {
-    JobType                 type;
+    JobType type;
+    /*
+    TODO: possibly replace void ptr with type-tagged union, like:
+
+    enum Type {
+        TYPE_INT,
+        TYPE_FLOAT
+    };
+
+    struct Value {
+        enum Type type;
+        union {
+            int i;
+            float f;
+        };
+    };
+    */
     void                   *args;
     sync_job_completion_cb *on_completion;
 } SyncJob;
+
+typedef struct SyncAccArgs {
+    char  *email;
+    time_t tmstmp;
+} SyncAccArgs;
+
+typedef struct SyncAccRet {
+    uint8_t *salt;
+    uint8_t *rk;
+    uint64_t auth_seed_id;
+    time_t   tmstmp;
+} SyncAccRet;
 
 int  pwmngr_connect(const char *server_ip, uint16_t port);
 void pwmngr_disconnect();

@@ -886,12 +886,9 @@ int remote_get_account_info(char *email, time_t *last_known_timestamp, uint8_t *
         last_modified_str = strdup(timestamp_obj->valuestring);
         cJSON_Delete(response_root);
 
-    } else if (code_check_res == E_CLIENTUPTODATE) {
-        cJSON_Delete(response_root);
-        return code_check_res;
     } else {
         cJSON_Delete(response_root);
-        return -5;
+        return code_check_res;
     }
 
     if (auth_seed_id)
@@ -1587,6 +1584,7 @@ void remote_add_job(SyncJob *job) {
     pthread_mutex_unlock(&jq_mut);
 }
 
+// this thread should not do I/O or excessive globals modification (to reduce locking complexity) (for now)
 void *cloud_thread(void *arg) {
 
     (void)(arg);
@@ -1602,47 +1600,92 @@ void *cloud_thread(void *arg) {
 
         pthread_mutex_unlock(&jq_mut);
 
+#define jobret(retval, msg, args)                                                                                      \
+    if (job.on_completion) {                                                                                           \
+        job.on_completion((retval), (msg), (args));                                                                    \
+    }
+
+        int timeout = 0;
+
         switch (job.type) {
         case SYNC_ACCOUNT_JOB:
-            if (job.on_completion)
-                job.on_completion(-1, "Unimplemented", NULL);
+            SyncAccArgs *acc_args = (SyncAccArgs *)job.args;
+
+            if (!try_pwmngr_connect()) {
+                jobret(-1, "Failed to connect to server", NULL);
+                break;
+            }
+
+            uint8_t *salt_ret         = NULL;
+            uint8_t *rk_ret           = NULL;
+            uint64_t auth_seed_id_ret = 0;
+
+            int acc_res = -2;
+
+            SyncAccRet *sync_acc_ret = ec_calloc(1, sizeof(SyncAccRet));
+
+            while (acc_res < -1 && timeout <= 8) {
+
+                sleep(timeout);
+
+                if (timeout == 0)
+                    timeout = 1;
+                else
+                    timeout *= 2;
+
+                acc_res =
+                    remote_get_account_info(acc_args->email, &acc_args->tmstmp, &salt_ret, &auth_seed_id_ret, &rk_ret);
+
+                if (acc_res == E_CLIENTUPTODATE) {
+                    jobret(1, "Client up-to-date", NULL);
+                    free(sync_acc_ret);
+                    break;
+                }
+
+                sync_acc_ret->salt         = salt_ret;
+                sync_acc_ret->rk           = rk_ret;
+                sync_acc_ret->auth_seed_id = auth_seed_id_ret;
+                sync_acc_ret->tmstmp       = acc_args->tmstmp;
+
+                if (!acc_res) {
+                    jobret(0, "Request ok", &sync_acc_ret);
+                    break;
+                }
+            }
+
+            sync_acc_ret->auth_seed_id = acc_res;
+            jobret(-2, "Request failed", &sync_acc_ret);
+
             break;
         case CREATE_ACC_JOB:
-            if (job.on_completion)
-                job.on_completion(-1, "Unimplemented", NULL);
+            jobret(-1, "Unimplemented", NULL);
             break;
         case FIN_CREATE_ACC_JOB:
-            if (job.on_completion)
-                job.on_completion(-1, "Unimplemented", NULL);
+            jobret(-1, "Unimplemented", NULL);
             break;
         case UPDATE_ACC_JOB:
-            if (job.on_completion)
-                job.on_completion(-1, "Unimplemented", NULL);
+            jobret(-1, "Unimplemented", NULL);
             break;
         case FIN_UPDATE_ACC_JOB:
-            if (job.on_completion)
-                job.on_completion(-1, "Unimplemented", NULL);
+            jobret(-1, "Unimplemented", NULL);
             break;
         case DELETE_ACC_JOB:
-            if (job.on_completion)
-                job.on_completion(-1, "Unimplemented", NULL);
+            jobret(-1, "Unimplemented", NULL);
             break;
         case REQ_CODE_RESEND_JOB:
-            if (job.on_completion)
-                job.on_completion(-1, "Unimplemented", NULL);
+            jobret(-1, "Unimplemented", NULL);
             break;
         case PUSH_VAULT_JOB:
-            if (job.on_completion)
-                job.on_completion(-1, "Unimplemented", NULL);
+            jobret(-1, "Unimplemented", NULL);
             break;
         default:
-            if (job.on_completion)
-                job.on_completion(-1, "Invalid job!", NULL);
+            jobret(-1, "Invalid job!", NULL);
             break;
         }
     }
 
     return NULL;
+#undef jobret
 }
 
 #endif

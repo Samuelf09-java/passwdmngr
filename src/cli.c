@@ -399,6 +399,9 @@ static int run_port(char *vault) {
     return 0;
 }
 
+void on_create_acc_comp(const int, const char *, void *) {
+}
+
 static int run_mkaccount(char *email, char *new_uname, char *new_passwd, bool nologin, bool nocloud) {
 
     REQUIRES_LOGOUT
@@ -418,7 +421,7 @@ static int run_mkaccount(char *email, char *new_uname, char *new_passwd, bool no
         printf("\n");
     }
 
-    if (!create_new_account(email, new_uname, new_passwd, !nocloud)) {
+    if (!create_new_account(email, new_uname, new_passwd, !nocloud, on_create_acc_comp)) {
         free(new_uname);
         wipe_mem(new_passwd, strlen(new_passwd));
         free(new_passwd);
