@@ -66,6 +66,7 @@ typedef struct ServerEntry {
     char    *ip;
     uint16_t port;
     uint8_t  priority;
+    char    *ca;
 } ServerEntry;
 
 // contains settings for preferences.json

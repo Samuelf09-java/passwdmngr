@@ -53,7 +53,22 @@ typedef struct SyncAccRet {
     time_t   tmstmp;
 } SyncAccRet;
 
-int  pwmngr_connect(const char *server_ip, uint16_t port);
+typedef struct CreateAccArgs {
+    char    *email;
+    uint8_t *username_hash;
+    uint8_t *password_hash;
+    uint8_t *auth_pk;
+    uint8_t *rk;
+    uint8_t *salt;
+    uint64_t auth_seed_id;
+} CreateAccArgs;
+
+typedef struct CreateAccRet {
+    char  *token_b64;
+    time_t tmstmp;
+} CreateAccRet;
+
+int  pwmngr_connect(const char *server_ip, uint16_t port, char *crt_path);
 void pwmngr_disconnect();
 
 int remote_get_server_info(char **version, char **info, int *smtp);

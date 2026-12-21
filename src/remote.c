@@ -90,7 +90,7 @@ int check_response_code(cJSON *response) {
 
 int remote_get_server_info(char **version, char **info, int *smtp);
 
-int pwmngr_connect(const char *server_ip, uint16_t port) {
+int pwmngr_connect(const char *server_ip, uint16_t port, char *crt_path) {
 
     struct sockaddr_in server_addr;
 
@@ -120,8 +120,7 @@ int pwmngr_connect(const char *server_ip, uint16_t port) {
 
     if (!ctx) {
         ctx = SSL_CTX_new(TLS_client_method());
-        if (!SSL_CTX_load_verify_locations(ctx, "/home/samuelf09/passwdmngr-server/ca.crt",
-                                           NULL)) { // TODO: use user-provided crt
+        if (!SSL_CTX_load_verify_locations(ctx, crt_path, NULL)) {
             util_log(LOG_ERROR, "Failed to load CA file for server!");
             SSL_CTX_free(ctx);
             ctx = NULL;
@@ -214,6 +213,8 @@ int send_packet(uint8_t *data, int data_len, uint8_t *response_buf, int response
         util_log(LOG_ERROR, "SSL_read failed: %d", err);
         return -4;
     }
+
+    response_buf[received] = 0;
 
     return received;
 }
@@ -332,10 +333,10 @@ int remote_create_account(char *email, uint8_t *username_hash, uint8_t *password
     uint8_t *request_data = ec_malloc(strlen("REQUEST") + strlen(request_j) + 1);
     sprintf((char *)request_data, "REQUEST%s", request_j);
     char response[1024];
-    int  sent_len = send_packet(request_data, strlen((char *)request_data), (uint8_t *)response, sizeof(response));
+    int  response_len = send_packet(request_data, strlen((char *)request_data), (uint8_t *)response, sizeof(response));
     free(request_data);
-    if (sent_len <= 0) {
-        util_log(LOG_ERROR, "Failed to send CREATEACCOUNT request! (send_packet returned %d)", sent_len);
+    if (response_len <= 0) {
+        util_log(LOG_ERROR, "Failed to send CREATEACCOUNT request! (send_packet returned %d)", response_len);
         return -1;
     }
 
@@ -465,10 +466,10 @@ int remote_update_account(char *current_email, char *token_b64, char *email, uin
     uint8_t *request_data = ec_malloc(strlen("REQUEST") + strlen(request_j) + 1);
     sprintf((char *)request_data, "REQUEST%s", request_j);
     char response[1024];
-    int  sent_len = send_packet(request_data, strlen((char *)request_data), (uint8_t *)response, sizeof(response));
+    int  response_len = send_packet(request_data, strlen((char *)request_data), (uint8_t *)response, sizeof(response));
     free(request_data);
-    if (sent_len <= 0) {
-        util_log(LOG_ERROR, "Failed to send UPDATEACCOUNT request! (send_packet returned %d)", sent_len);
+    if (response_len <= 0) {
+        util_log(LOG_ERROR, "Failed to send UPDATEACCOUNT request! (send_packet returned %d)", response_len);
         return -1;
     }
 
@@ -515,11 +516,11 @@ int remote_request_code_resend(char *email, int mode, char *old_email, char *tok
     uint8_t *request_data = ec_malloc(strlen("REQUEST") + strlen(request_j) + 1);
     sprintf((char *)request_data, "REQUEST%s", request_j);
     char response[1024];
-    int  sent_len = send_packet(request_data, strlen((char *)request_data), (uint8_t *)response, sizeof(response));
+    int  response_len = send_packet(request_data, strlen((char *)request_data), (uint8_t *)response, sizeof(response));
     free(request_data);
-    if (sent_len <= 0) {
+    if (response_len <= 0) {
         util_log(LOG_ERROR, "Failed to resend %s request! (send_packet returned %d)",
-                 !mode ? "CREATEACCOUNT" : "UPDATEACCOUNT", sent_len);
+                 !mode ? "CREATEACCOUNT" : "UPDATEACCOUNT", response_len);
         return -1;
     }
 
@@ -547,13 +548,13 @@ int remote_finish_create_account(int verification_code, char *email, time_t *tim
     memcpy(request_data + strlen("DATA"), (uint32_t *)&verification_code, sizeof(uint32_t));
     memcpy(request_data + 8, email, strlen(email));
     char response[1024];
-    int  sent_len = send_packet(request_data, strlen("DATA") + sizeof(uint32_t) + strlen(email), (uint8_t *)response,
-                                sizeof(response));
+    int response_len = send_packet(request_data, strlen("DATA") + sizeof(uint32_t) + strlen(email), (uint8_t *)response,
+                                   sizeof(response));
     free(request_data);
 
-    if (sent_len <= 0) {
+    if (response_len <= 0) {
         util_log(LOG_ERROR, "Failed to send verification code for CREATEACCOUNT request! (send_packet returned %d)",
-                 sent_len);
+                 response_len);
         return -1;
     }
 
@@ -634,12 +635,12 @@ int remote_finish_update_account(int verification_code, char *email, char *old_e
     }
 
     char response[1024];
-    int  sent_len = send_packet(request_data, written_data_len, (uint8_t *)response, sizeof(response));
+    int  response_len = send_packet(request_data, written_data_len, (uint8_t *)response, sizeof(response));
     free(request_data);
 
-    if (sent_len <= 0) {
+    if (response_len <= 0) {
         util_log(LOG_ERROR, "Failed to send verification code for CREATEACCOUNT request! (send_packet returned %d)",
-                 sent_len);
+                 response_len);
         return -3;
     }
 
@@ -688,11 +689,11 @@ int remote_auth(char *email, uint8_t *auth_sk, char **token_out) {
     free(auth_req_str);
 
     char auth_req_response[1024];
-    int  sent_len = send_packet((uint8_t *)auth_req_buf, strlen(auth_req_buf), (uint8_t *)auth_req_response,
-                                sizeof(auth_req_response));
+    int  response_len = send_packet((uint8_t *)auth_req_buf, strlen(auth_req_buf), (uint8_t *)auth_req_response,
+                                    sizeof(auth_req_response));
     free(auth_req_buf);
-    if (sent_len <= 0) {
-        util_log(LOG_ERROR, "Failed to send AUTH request! (send_packet returned %d)", sent_len);
+    if (response_len <= 0) {
+        util_log(LOG_ERROR, "Failed to send AUTH request! (send_packet returned %d)", response_len);
         return -2;
     }
 
@@ -738,13 +739,13 @@ int remote_auth(char *email, uint8_t *auth_sk, char **token_out) {
     memcpy(auth_fin_data + 4 + SIGNATURE_LEN, email, strlen(email));
 
     char auth_fin_response[1024];
-    int  fin_sent_len = send_packet(auth_fin_data, strlen("DATA") + SIGNATURE_LEN + strlen(email),
-                                    (uint8_t *)auth_fin_response, sizeof(auth_fin_response));
+    int  fin_response_len = send_packet(auth_fin_data, strlen("DATA") + SIGNATURE_LEN + strlen(email),
+                                        (uint8_t *)auth_fin_response, sizeof(auth_fin_response));
     free(auth_fin_data);
 
-    if (fin_sent_len <= 0) {
+    if (fin_response_len <= 0) {
         util_log(LOG_ERROR, "Failed to send challenge signature for AUTH request! (send_packet returned %d)",
-                 fin_sent_len);
+                 fin_response_len);
         return -7;
     }
 
@@ -804,10 +805,10 @@ int remote_invalidate_tokens(char *email, char *token_b64) {
     free(req_str);
 
     char req_response[1024];
-    int  sent_len = send_packet((uint8_t *)req_buf, strlen(req_buf), (uint8_t *)req_response, sizeof(req_response));
+    int  response_len = send_packet((uint8_t *)req_buf, strlen(req_buf), (uint8_t *)req_response, sizeof(req_response));
     free(req_buf);
-    if (sent_len <= 0) {
-        util_log(LOG_ERROR, "Failed to send INVALIDATETOKENS request! (send_packet returned %d)", sent_len);
+    if (response_len <= 0) {
+        util_log(LOG_ERROR, "Failed to send INVALIDATETOKENS request! (send_packet returned %d)", response_len);
         return -2;
     }
 
@@ -843,13 +844,13 @@ int remote_get_account_info(char *email, time_t *last_known_timestamp, uint8_t *
     snprintf((char *)request_buf, strlen(request_j) + strlen("REQUEST") + 1, "REQUEST%s", request_j);
 
     char response_buf[1024];
-    int  sent_len =
+    int  response_len =
         send_packet(request_buf, strlen(request_j) + strlen("REQUEST"), (uint8_t *)response_buf, sizeof(response_buf));
 
     free(request_buf);
 
-    if (sent_len <= 0) {
-        util_log(LOG_ERROR, "Failed to send GETACCOUNTINFO request! (send_packet returned %d)", sent_len);
+    if (response_len <= 0) {
+        util_log(LOG_ERROR, "Failed to send GETACCOUNTINFO request! (send_packet returned %d)", response_len);
         return -2;
     }
 
@@ -956,13 +957,13 @@ int remote_import_account(char *email, char *token_b64, time_t *last_known_times
     snprintf((char *)request_buf, strlen(request_j) + strlen("REQUEST") + 1, "REQUEST%s", request_j);
 
     char response_buf[1024];
-    int  sent_len =
+    int  response_len =
         send_packet(request_buf, strlen(request_j) + strlen("REQUEST"), (uint8_t *)response_buf, sizeof(response_buf));
 
     free(request_buf);
 
-    if (sent_len <= 0) {
-        util_log(LOG_ERROR, "Failed to send IMPORTACCOUNT request! (send_packet returned %d)", sent_len);
+    if (response_len <= 0) {
+        util_log(LOG_ERROR, "Failed to send IMPORTACCOUNT request! (send_packet returned %d)", response_len);
         return -2;
     }
 
@@ -1092,13 +1093,13 @@ int remote_delete_account(char *email, char *token_b64) {
     snprintf((char *)request_buf, strlen(request_j) + strlen("REQUEST") + 1, "REQUEST%s", request_j);
 
     char response_buf[1024];
-    int  sent_len =
+    int  response_len =
         send_packet(request_buf, strlen(request_j) + strlen("REQUEST"), (uint8_t *)response_buf, sizeof(response_buf));
 
     free(request_buf);
 
-    if (sent_len <= 0) {
-        util_log(LOG_ERROR, "Failed to send DELETEACCOUNT request! (send_packet returned %d)", sent_len);
+    if (response_len <= 0) {
+        util_log(LOG_ERROR, "Failed to send DELETEACCOUNT request! (send_packet returned %d)", response_len);
         return -2;
     }
 
@@ -1341,13 +1342,13 @@ int remote_push_vault(char *email, char *token_b64, uint8_t *vault_buf, int vaul
 
     char response_buf[1024];
 
-    int req_sent_len =
+    int req_response_len =
         send_packet(request_buf, strlen((char *)request_buf), (uint8_t *)response_buf, sizeof(response_buf));
 
     free(request_buf);
 
-    if (req_sent_len <= 0) {
-        util_log(LOG_ERROR, "Failed to send PUSHVAULT request! (send_packet returned %d)", req_sent_len);
+    if (req_response_len <= 0) {
+        util_log(LOG_ERROR, "Failed to send PUSHVAULT request! (send_packet returned %d)", req_response_len);
         return -2;
     }
 
@@ -1364,7 +1365,7 @@ int remote_push_vault(char *email, char *token_b64, uint8_t *vault_buf, int vaul
         return server_response_code;
 
     int bytes_sent = 0;
-    int data_sent_len;
+    int data_response_len;
 
     int      token_len;
     uint8_t *raw_token = b64_decode(token_b64, &token_len);
@@ -1401,8 +1402,8 @@ int remote_push_vault(char *email, char *token_b64, uint8_t *vault_buf, int vaul
         memcpy(packet + packet_bytes_written, vault_buf + bytes_sent, data_to_send_len);
         packet_bytes_written += data_to_send_len;
 
-        data_sent_len = send_packet(packet, packet_bytes_written, (uint8_t *)response_buf, sizeof(response_buf));
-        if (data_sent_len < 0) {
+        data_response_len = send_packet(packet, packet_bytes_written, (uint8_t *)response_buf, sizeof(response_buf));
+        if (data_response_len < 0) {
             free(raw_token);
             free(packet);
             util_log(LOG_ERROR, "Failed to send data packet for vault transfer!");
@@ -1609,7 +1610,7 @@ void *cloud_thread(void *arg) {
 
         switch (job.type) {
         case SYNC_ACCOUNT_JOB:
-            SyncAccArgs *acc_args = (SyncAccArgs *)job.args;
+            SyncAccArgs *sync_acc_args = (SyncAccArgs *)job.args;
 
             if (!try_pwmngr_connect()) {
                 jobret(-1, "Failed to connect to server", NULL);
@@ -1626,40 +1627,102 @@ void *cloud_thread(void *arg) {
 
             while (acc_res < -1 && timeout <= 8) {
 
-                sleep(timeout);
-
                 if (timeout == 0)
                     timeout = 1;
-                else
+                else {
+                    util_log(LOG_WARN, "GETACCOUNTINFO request failed, retrying in %d seconds", timeout);
+                    sleep(timeout);
                     timeout *= 2;
+                }
 
-                acc_res =
-                    remote_get_account_info(acc_args->email, &acc_args->tmstmp, &salt_ret, &auth_seed_id_ret, &rk_ret);
+                acc_res = remote_get_account_info(sync_acc_args->email, &sync_acc_args->tmstmp, &salt_ret,
+                                                  &auth_seed_id_ret, &rk_ret);
 
                 if (acc_res == E_CLIENTUPTODATE) {
                     jobret(1, "Client up-to-date", NULL);
                     free(sync_acc_ret);
-                    break;
+                    goto break_syncacc;
                 }
 
-                sync_acc_ret->salt         = salt_ret;
-                sync_acc_ret->rk           = rk_ret;
-                sync_acc_ret->auth_seed_id = auth_seed_id_ret;
-                sync_acc_ret->tmstmp       = acc_args->tmstmp;
-
                 if (!acc_res) {
+                    sync_acc_ret->salt         = salt_ret;
+                    sync_acc_ret->rk           = rk_ret;
+                    sync_acc_ret->auth_seed_id = auth_seed_id_ret;
+                    sync_acc_ret->tmstmp       = sync_acc_args->tmstmp;
+
                     jobret(0, "Request ok", &sync_acc_ret);
-                    break;
+                    goto break_syncacc;
                 }
             }
 
-            sync_acc_ret->auth_seed_id = acc_res;
+            sync_acc_ret->tmstmp = acc_res;
             jobret(-2, "Request failed", &sync_acc_ret);
 
+        break_syncacc:
+            pwmngr_disconnect();
+            timeout = 0;
             break;
+
         case CREATE_ACC_JOB:
-            jobret(-1, "Unimplemented", NULL);
+
+            CreateAccArgs *create_acc_args = (CreateAccArgs *)job.args;
+
+            if (!try_pwmngr_connect()) {
+                jobret(-1, "Failed to connect to server", NULL);
+                free(create_acc_args->username_hash);
+                free(create_acc_args->password_hash);
+                free(create_acc_args);
+                break;
+            }
+
+            CreateAccRet *create_acc_ret = ec_calloc(1, sizeof(CreateAccRet));
+
+            int create_acc_res = -2;
+
+            while (create_acc_res < -1 && timeout <= 8) {
+
+                if (timeout == 0)
+                    timeout = 1;
+                else {
+                    util_log(LOG_WARN, "CREATEACCOUNT request failed, retrying in %d seconds", timeout);
+                    sleep(timeout);
+                    timeout *= 2;
+                }
+
+                create_acc_res = remote_create_account(
+                    create_acc_args->email, create_acc_args->username_hash, create_acc_args->password_hash,
+                    create_acc_args->auth_pk, create_acc_args->rk, create_acc_args->salt, create_acc_args->auth_seed_id,
+                    &create_acc_ret->tmstmp, &create_acc_ret->token_b64);
+
+                if (create_acc_res == DATA_WAIT) {
+                    jobret(1, "Verification code sent", NULL);
+                    free(create_acc_ret);
+                    goto break_createacc;
+                }
+
+                if (create_acc_res == RESPONSE_OK) {
+                    jobret(0, "Account created successfully", create_acc_ret);
+                    goto break_createacc;
+                }
+            }
+
+            if (create_acc_res == E_INVALIDEMAIL) {
+                jobret(2, "Invalid email address", NULL);
+                free(create_acc_ret);
+                goto break_createacc;
+            }
+
+            create_acc_ret->tmstmp = create_acc_res;
+            jobret(-2, "Request failed", NULL);
+
+        break_createacc:
+            free(create_acc_args->username_hash);
+            free(create_acc_args->password_hash);
+            free(create_acc_args);
+            pwmngr_disconnect();
+            timeout = 0;
             break;
+
         case FIN_CREATE_ACC_JOB:
             jobret(-1, "Unimplemented", NULL);
             break;

@@ -78,7 +78,8 @@ int load_servers() {
     long fsize = ftell(fp);
     fseek(fp, 0, SEEK_SET);
 
-    char *servers_j = ec_malloc(fsize);
+    char *servers_j  = ec_malloc(fsize + 1);
+    servers_j[fsize] = 0;
     ec_fread(servers_j, 1, fsize, fp);
     fclose(fp);
 
@@ -106,9 +107,10 @@ int load_servers() {
         cJSON *ip_j   = cJSON_GetObjectItem(entry, "ip");
         cJSON *port_j = cJSON_GetObjectItem(entry, "port");
         cJSON *prio_j = cJSON_GetObjectItem(entry, "priority");
+        cJSON *ca_j   = cJSON_GetObjectItem(entry, "ca");
 
-        if (!ip_j || !port_j || !prio_j || !cJSON_IsString(ip_j) || !cJSON_IsNumber(port_j) ||
-            !cJSON_IsNumber(prio_j) || (uint32_t)port_j->valuedouble > UINT16_MAX ||
+        if (!ip_j || !port_j || !prio_j || !ca_j || !cJSON_IsString(ip_j) || !cJSON_IsNumber(port_j) ||
+            !cJSON_IsNumber(prio_j) || !cJSON_IsString(ca_j) || (uint32_t)port_j->valuedouble > UINT16_MAX ||
             (uint32_t)prio_j->valuedouble > UINT8_MAX) {
             util_log(LOG_ERROR, "Invalid fields in servers.json!");
             return -4;
@@ -117,9 +119,10 @@ int load_servers() {
         server_entries[i].ip       = strdup(ip_j->valuestring);
         server_entries[i].port     = (uint16_t)port_j->valuedouble;
         server_entries[i].priority = (uint8_t)prio_j->valuedouble;
+        server_entries[i].ca       = strdup(ca_j->valuestring);
 
-        util_log(LOG_DEBUG, "Got server with ip %s:%d; priority: %d", server_entries[i].ip, server_entries[i].port,
-                 server_entries[i].priority);
+        util_log(LOG_DEBUG, "Got server with ip %s:%d; priority: %d; ca: %s", server_entries[i].ip,
+                 server_entries[i].port, server_entries[i].priority, server_entries[i].ca);
     }
 
     qsort(server_entries, num_servers, sizeof(ServerEntry), server_priority_sort);
@@ -168,6 +171,7 @@ bool save_servers() {
         cJSON *entry = cJSON_CreateObject();
         cJSON_AddStringToObject(entry, "ip", server_entries[i].ip);
         cJSON_AddNumberToObject(entry, "port", server_entries[i].port);
+        cJSON_AddStringToObject(entry, "ca", server_entries[i].ca);
         cJSON_AddNumberToObject(entry, "priority", server_entries[i].priority);
         cJSON_AddItemToArray(cJSON_GetObjectItem(root, "servers"), entry);
     }
@@ -194,8 +198,10 @@ void free_servers() {
     if (!server_entries)
         return;
 
-    for (int i = 0; i < num_servers; i++)
+    for (int i = 0; i < num_servers; i++) {
         free(server_entries[i].ip);
+        free(server_entries[i].ca);
+    }
 
     free(server_entries);
     server_entries = NULL;
@@ -205,9 +211,10 @@ void free_servers() {
 bool try_pwmngr_connect() {
     for (int i = 0; i < num_servers; i++) {
 
-        int res = pwmngr_connect(server_entries[i].ip, server_entries[i].port);
+        int res = pwmngr_connect(server_entries[i].ip, server_entries[i].port, server_entries[i].ca);
         if (res) {
-            util_log(LOG_WARN, "Failed to connect to server at %s:%d!", server_entries[i].ip, server_entries[i].port);
+            util_log(LOG_WARN, "Failed to connect to server at %s:%d using the certificate at %s!",
+                     server_entries[i].ip, server_entries[i].port, server_entries[i].ca);
             continue;
         }
 
@@ -665,45 +672,29 @@ bool create_new_account(char *email, char *uname, char *passwd, bool cloud_sync,
 
 #ifndef NO_CLOUD
 
-    SyncJob ca_job = {.type = CREATE_ACC_JOB, .args = NULL, .on_completion = on_remote_completion};
-    remote_add_job(&ca_job);
+    CreateAccArgs *cacc_args = ec_calloc(1, sizeof(CreateAccArgs));
+    cacc_args->email         = email;
+    cacc_args->username_hash = new_uname_hash;
+    cacc_args->password_hash = new_passwd_hash;
+    cacc_args->auth_pk       = keys.auth_pk;
+    cacc_args->rk            = accounts[num_accounts - 1].recovery_key;
+    cacc_args->salt          = accounts[num_accounts - 1].salt;
+    cacc_args->auth_seed_id  = accounts[num_accounts - 1].auth_seed_id;
 
-    // if (!try_pwmngr_connect()) {
-    //     util_log(LOG_ERROR, "Failed to connect to a passwdmngr server!");
-    //     free(new_uname_hash);
-    //     free(new_passwd_hash);
-    //     return false;
-    // }
-
-    // int64_t tmp = accounts[num_accounts - 1].server_last_modified;
+    SyncJob cacc_job = {.type = CREATE_ACC_JOB, .args = cacc_args, .on_completion = on_remote_completion};
+    remote_add_job(&cacc_job);
 
     // int create_account_res = remote_create_account(
     //     email, new_uname_hash, new_passwd_hash, keys.auth_pk, accounts[num_accounts - 1].recovery_key,
     //     accounts[num_accounts - 1].salt, accounts[num_accounts - 1].auth_seed_id, &tmp, &token_b64);
 
-    // pwmngr_disconnect();
-
     // accounts[num_accounts - 1].server_last_modified = tmp;
 
-    // free(new_uname_hash);
-    // free(new_passwd_hash);
-
     // if (create_account_res == DATA_WAIT) {
-    //     // TODO: wait for verification code
+    //     // TODO: prompt for verification code
     // } else if (create_account_res) {
     //     util_log(LOG_ERROR, "Failed to create account with server!");
-    //     // TODO: check errors; try again
     // } else {
-    //     gsize    token_len;
-    //     uint8_t *token = g_base64_decode(token_b64, &token_len);
-    //     if (!token || token_len != TOKEN_LEN) {
-    //         if (token) {
-    //             sodium_memzero(token, TOKEN_LEN);
-    //             free(token);
-    //         }
-    //         util_log(LOG_ERROR, "Failed to decode base64 token!");
-    //         return false;
-    //     }
 
     //     uint8_t tag[TAG_LEN];
     //     uint8_t e_token[TOKEN_LEN];
@@ -1283,7 +1274,7 @@ bool encrypt_entries(PasswdEntry *entries, int num_entries, uint8_t **ciphertext
 
 bool decrypt_entries_with_key(uint8_t *key, uint8_t *ciphertext, int ciphertext_len, uint8_t *nonce, uint8_t *tag,
                               PasswdEntry **entries, int *num_entries) {
-    uint8_t *plaintext = ec_malloc(ciphertext_len);
+    uint8_t *plaintext = ec_malloc(ciphertext_len + 1);
 
     int plaintext_len = aes_gcm_decrypt(ciphertext, ciphertext_len, key, nonce, 12, tag, plaintext);
 
@@ -1292,6 +1283,8 @@ bool decrypt_entries_with_key(uint8_t *key, uint8_t *ciphertext, int ciphertext_
         free(plaintext);
         return false;
     }
+
+    plaintext[plaintext_len] = 0;
 
     cJSON *root = cJSON_Parse((char *)plaintext);
     if (!root) {

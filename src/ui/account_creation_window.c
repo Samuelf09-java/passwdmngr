@@ -9,6 +9,9 @@ G_DEFINE_FINAL_TYPE(AccountCreationWindow, account_creation_window, GTK_TYPE_BOX
 
 void on_remote_account_created(const int ret_val, const char *msg, void *args) {
 
+    X(msg);
+    X(args);
+
     switch (ret_val) {
     case 0:
         // show 'ok' notification
