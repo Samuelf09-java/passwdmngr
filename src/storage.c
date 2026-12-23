@@ -302,7 +302,7 @@ bool load_accounts() {
     free(hash);
 
     num_accounts = hdr->num_accounts;
-    accounts     = ec_malloc(sizeof(Account) * num_accounts);
+    accounts     = ec_calloc(num_accounts, sizeof(Account));
     int i        = 0;
 
     for (uint8_t *p = accounts_buf + sizeof(AccountHeader);
@@ -315,15 +315,16 @@ bool load_accounts() {
     int remaining_size = fsize - (sizeof(AccountHeader) + (ACCOUNT_SIZE * num_accounts));
 
     for (int j = 0; j < num_accounts; j++) {
-        if (remaining_size - bytes_read < (int64_t)sizeof(uint16_t)) {
+        if (remaining_size < (int64_t)sizeof(uint16_t)) {
             util_log(LOG_FATAL, "Invalid email structure in accounts_buf! (not enough space for email_len)");
             free_accounts();
             return false;
         }
-        memcpy(&accounts->email_len, email_start + bytes_read, sizeof(uint16_t));
+        memcpy(&accounts[j].email_len, email_start + bytes_read, sizeof(uint16_t));
         bytes_read += sizeof(uint16_t);
+        remaining_size -= sizeof(uint16_t);
 
-        if (remaining_size - bytes_read < accounts[j].email_len) {
+        if (remaining_size < accounts[j].email_len) {
             util_log(LOG_FATAL, "Invalid email structure in accounts_buf! (not enough space for email)");
             free_accounts();
             return false;
@@ -332,6 +333,7 @@ bool load_accounts() {
         memcpy(accounts[j].email, email_start + bytes_read, accounts[j].email_len);
         accounts[j].email[accounts[j].email_len] = 0;
         bytes_read += accounts[j].email_len;
+        remaining_size -= accounts[j].email_len;
     }
 
     free(accounts_buf);
@@ -810,7 +812,8 @@ int storage_update_user_email(uint8_t *uname_hash, char *new_email) {
     }
 
     free(acc->email);
-    acc->email = new_email;
+    acc->email     = new_email;
+    acc->email_len = strlen(new_email);
 
     if (!save_accounts()) {
         util_log(LOG_ERROR, "Failed to save updated accounts!");

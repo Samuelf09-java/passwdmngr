@@ -1441,7 +1441,7 @@ static int run_inspect(char *path, bool hexdump) {
             printf("\n\n");
 
             // assume minimum 5 bytes for email (uint16_t + char + '@' + char)
-            if (((int)((fsize - sizeof(AccountHeader)) / (sizeof(Account) + 5)) - (int)acc_hdr->num_accounts) < 0) {
+            if (((int)((fsize - sizeof(AccountHeader)) / (ACCOUNT_SIZE + 5)) - (int)acc_hdr->num_accounts) < 0) {
                 printf("File is corrupted/truncated; printing raw remaining data:\n");
                 print_hex(data_buf + sizeof(AccountHeader), fsize - sizeof(AccountHeader), false);
                 printf("\n\n");
@@ -1566,21 +1566,19 @@ static int run_inspect(char *path, bool hexdump) {
             printf("\nLast update from server: %" PRId64 " (%s)", (int64_t)tmstmp, tmstr);
 
             if (remaining_email_len < (*(uint16_t *)email_ptr + 2)) {
-                printf("\nNot enough remaining space for email structure!\n");
+                printf("\nNot enough remaining space for email structure!\n\n");
                 break;
             }
 
             char *email_buf = ec_malloc(*(uint16_t *)email_ptr + 1);
             memcpy(email_buf, email_ptr + 2, *(uint16_t *)email_ptr);
             email_buf[*(uint16_t *)email_ptr] = 0;
-            printf("\nEmail (%" PRIu16 " bytes): %s\n", *(uint16_t *)email_ptr, email_buf);
+            printf("\nEmail (%" PRIu16 " bytes): %s\n\n", *(uint16_t *)email_ptr, email_buf);
             free(email_buf);
 
             remaining_email_len -= (2 + *(uint16_t *)email_ptr);
             email_ptr += (2 + *(uint16_t *)email_ptr);
         }
-
-        printf("\n");
 
         free(data_buf);
 

@@ -313,11 +313,14 @@ static void on_create_account_clicked(GtkButton *button, AccountCreationWindow *
             free(passwd);
             free(confirm_passwd);
 
-#ifdef NO_CLOUD
+#ifndef NO_CLOUD
+            // disable 'create account' button so user doesn't get impatient and click it again :)
+            gtk_widget_set_sensitive(GTK_WIDGET(button), false);
+            // now wait on job callback
+#else
             MainWindow *mainwin = g_object_new(MAIN_WINDOW_TYPE, NULL);
             register_actions(mainwin);
             gtk_window_set_child(GTK_WINDOW(root_window), GTK_WIDGET(mainwin));
-            // #else wait on job callback
 #endif
         }
     } else {
