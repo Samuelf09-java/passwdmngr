@@ -14,8 +14,10 @@ typedef enum JobType {
     FIN_UPDATE_ACC_JOB,
     DELETE_ACC_JOB,
     REQ_CODE_RESEND_JOB,
-    PUSH_VAULT_JOB,
+    SYNC_VAULT_JOB,
 } JobType;
+
+#define E_JOBQUEUEFULL -100
 
 typedef void(sync_job_completion_cb)(const int, const char *, void *);
 
@@ -64,12 +66,17 @@ typedef struct CreateAccArgs {
 } CreateAccArgs;
 
 typedef struct CreateAccRet {
-    char  *token_b64;
-    time_t tmstmp;
+    char          *token_b64;
+    time_t         tmstmp;
+    CreateAccArgs *retry_args; // sent only on certain failures, so the request can be retried
 } CreateAccRet;
 
 int  pwmngr_connect(const char *server_ip, uint16_t port, char *crt_path);
 void pwmngr_disconnect();
+
+// implementation of base64 using openssl, to avoid depending on glib (for android compatibility)
+char    *b64_encode(const uint8_t *input, int input_len);
+uint8_t *b64_decode(const char *input, int *out_len);
 
 int remote_get_server_info(char **version, char **info, int *smtp);
 int remote_create_account(char *email, uint8_t *username_hash, uint8_t *password_hash, uint8_t *auth_pk, uint8_t *rk,

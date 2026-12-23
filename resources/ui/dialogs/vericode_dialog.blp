@@ -1,0 +1,39 @@
+using Gtk 4.0;
+
+Window dialog {
+    modal: true;
+    title: "Enter verification code";
+    default-width: 350;
+
+    Box {
+        orientation: vertical;
+        spacing: 12;
+        margin-top: 12;
+        margin-bottom: 12;
+        margin-start: 12;
+        margin-end: 12;
+
+        Label {
+            label: _("The server you selected requires email verification via a one-time code. Check your email for an account creation code, and enter it here. If you do not see an email, try checking your spam/junk folder or request a resend.");
+            wrap: true;
+        }
+
+        Entry code_entry {
+            placeholder-text: "Enter verification code…";
+        }
+
+        Box {
+            orientation: horizontal;
+            halign: center;
+            spacing: 12;
+
+            Button resend_btn {
+                label: "Resend code";
+            }
+
+            Button submit_btn {
+                label: "Submit";
+            }
+        }
+    }
+}

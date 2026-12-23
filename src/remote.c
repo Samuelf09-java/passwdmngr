@@ -1574,7 +1574,7 @@ void remote_add_job(SyncJob *job) {
         util_log(LOG_ERROR, "Job queue full, dropping job");
         pthread_mutex_unlock(&jq_mut);
         if (job->on_completion)
-            job->on_completion(-1, "Job queue full", NULL);
+            job->on_completion(E_JOBQUEUEFULL, "Job queue full", NULL);
         return;
     }
 
@@ -1650,13 +1650,13 @@ void *cloud_thread(void *arg) {
                     sync_acc_ret->auth_seed_id = auth_seed_id_ret;
                     sync_acc_ret->tmstmp       = sync_acc_args->tmstmp;
 
-                    jobret(0, "Request ok", &sync_acc_ret);
+                    jobret(0, "Request ok", sync_acc_ret);
                     goto break_syncacc;
                 }
             }
 
             sync_acc_ret->tmstmp = acc_res;
-            jobret(-2, "Request failed", &sync_acc_ret);
+            jobret(-2, "Request failed", sync_acc_ret);
 
         break_syncacc:
             pwmngr_disconnect();
@@ -1666,16 +1666,13 @@ void *cloud_thread(void *arg) {
         case CREATE_ACC_JOB:
 
             CreateAccArgs *create_acc_args = (CreateAccArgs *)job.args;
+            CreateAccRet  *create_acc_ret  = ec_calloc(1, sizeof(CreateAccRet));
 
             if (!try_pwmngr_connect()) {
-                jobret(-1, "Failed to connect to server", NULL);
-                free(create_acc_args->username_hash);
-                free(create_acc_args->password_hash);
-                free(create_acc_args);
+                create_acc_ret->retry_args = create_acc_args;
+                jobret(-1, "Failed to connect to server", create_acc_ret);
                 break;
             }
-
-            CreateAccRet *create_acc_ret = ec_calloc(1, sizeof(CreateAccRet));
 
             int create_acc_res = -2;
 
@@ -1706,19 +1703,26 @@ void *cloud_thread(void *arg) {
                 }
             }
 
-            if (create_acc_res == E_INVALIDEMAIL) {
-                jobret(2, "Invalid email address", NULL);
+            if (create_acc_res == E_INVALIDEMAIL || create_acc_res == E_DUPEVAL) {
+                create_acc_ret->retry_args = create_acc_args;
+                jobret(2, "Invalid/duplicate email address", create_acc_ret);
+                goto break_createacc_nofree;
+            }
+
+            if (create_acc_res == E_DUPEREQ) {
                 free(create_acc_ret);
+                jobret(3, "Outstanding verification code", NULL);
                 goto break_createacc;
             }
 
             create_acc_ret->tmstmp = create_acc_res;
-            jobret(-2, "Request failed", NULL);
+            jobret(-2, "Request failed", create_acc_ret);
 
         break_createacc:
             free(create_acc_args->username_hash);
             free(create_acc_args->password_hash);
             free(create_acc_args);
+        break_createacc_nofree:
             pwmngr_disconnect();
             timeout = 0;
             break;
@@ -1738,7 +1742,7 @@ void *cloud_thread(void *arg) {
         case REQ_CODE_RESEND_JOB:
             jobret(-1, "Unimplemented", NULL);
             break;
-        case PUSH_VAULT_JOB:
+        case SYNC_VAULT_JOB:
             jobret(-1, "Unimplemented", NULL);
             break;
         default:
@@ -1747,7 +1751,6 @@ void *cloud_thread(void *arg) {
         }
     }
 
-    return NULL;
 #undef jobret
 }
 

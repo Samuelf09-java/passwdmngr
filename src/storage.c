@@ -36,8 +36,6 @@ static int compare_entries_by_service(const void *a, const void *b) { // Sort al
     return strcasecmp(ea->service, eb->service);
 }
 
-static int server_priority_sort(const void *a, const void *b);
-
 static Account *get_account(const char *uname) {
 
     uint8_t *uname_hash = sha_256_hash((uint8_t *)uname, strlen(uname));
@@ -55,6 +53,8 @@ static Account *get_account(const char *uname) {
     free(uname_hash);
     return NULL;
 }
+
+#ifndef NO_CLOUD
 
 int load_servers() {
 
@@ -103,29 +103,26 @@ int load_servers() {
     server_entries = ec_malloc(sizeof(ServerEntry) * num_servers);
 
     for (int i = 0; i < num_servers; i++) {
-        cJSON *entry  = cJSON_GetArrayItem(servers_array, i);
-        cJSON *ip_j   = cJSON_GetObjectItem(entry, "ip");
-        cJSON *port_j = cJSON_GetObjectItem(entry, "port");
-        cJSON *prio_j = cJSON_GetObjectItem(entry, "priority");
-        cJSON *ca_j   = cJSON_GetObjectItem(entry, "ca");
+        cJSON *entry      = cJSON_GetArrayItem(servers_array, i);
+        cJSON *ip_j       = cJSON_GetObjectItem(entry, "ip");
+        cJSON *port_j     = cJSON_GetObjectItem(entry, "port");
+        cJSON *selected_j = cJSON_GetObjectItem(entry, "selected");
+        cJSON *ca_j       = cJSON_GetObjectItem(entry, "ca");
 
-        if (!ip_j || !port_j || !prio_j || !ca_j || !cJSON_IsString(ip_j) || !cJSON_IsNumber(port_j) ||
-            !cJSON_IsNumber(prio_j) || !cJSON_IsString(ca_j) || (uint32_t)port_j->valuedouble > UINT16_MAX ||
-            (uint32_t)prio_j->valuedouble > UINT8_MAX) {
+        if (!ip_j || !port_j || !selected_j || !ca_j || !cJSON_IsString(ip_j) || !cJSON_IsNumber(port_j) ||
+            !cJSON_IsBool(selected_j) || !cJSON_IsString(ca_j) || (uint32_t)port_j->valuedouble > UINT16_MAX) {
             util_log(LOG_ERROR, "Invalid fields in servers.json!");
             return -4;
         }
 
         server_entries[i].ip       = strdup(ip_j->valuestring);
         server_entries[i].port     = (uint16_t)port_j->valuedouble;
-        server_entries[i].priority = (uint8_t)prio_j->valuedouble;
+        server_entries[i].selected = (int)(cJSON_IsTrue(selected_j));
         server_entries[i].ca       = strdup(ca_j->valuestring);
 
-        util_log(LOG_DEBUG, "Got server with ip %s:%d; priority: %d; ca: %s", server_entries[i].ip,
-                 server_entries[i].port, server_entries[i].priority, server_entries[i].ca);
+        util_log(LOG_DEBUG, "Got server with ip %s:%d; selected: %s; ca: %s", server_entries[i].ip,
+                 server_entries[i].port, server_entries[i].selected ? "true" : "false", server_entries[i].ca);
     }
-
-    qsort(server_entries, num_servers, sizeof(ServerEntry), server_priority_sort);
 
     cJSON_Delete(root);
     return num_servers;
@@ -154,15 +151,7 @@ bool init_servers() {
     return true;
 }
 
-static int server_priority_sort(const void *a, const void *b) {
-    int x = (int)((ServerEntry *)a)->priority;
-    int y = (int)((ServerEntry *)b)->priority;
-    return x - y;
-}
-
 bool save_servers() {
-
-    qsort(server_entries, num_servers, sizeof(ServerEntry), server_priority_sort);
 
     cJSON *root = cJSON_CreateObject();
     cJSON_AddArrayToObject(root, "servers");
@@ -172,7 +161,7 @@ bool save_servers() {
         cJSON_AddStringToObject(entry, "ip", server_entries[i].ip);
         cJSON_AddNumberToObject(entry, "port", server_entries[i].port);
         cJSON_AddStringToObject(entry, "ca", server_entries[i].ca);
-        cJSON_AddNumberToObject(entry, "priority", server_entries[i].priority);
+        cJSON_AddBoolToObject(entry, "selected", server_entries[i].selected);
         cJSON_AddItemToArray(cJSON_GetObjectItem(root, "servers"), entry);
     }
 
@@ -208,21 +197,43 @@ void free_servers() {
     num_servers    = 0;
 }
 
-bool try_pwmngr_connect() {
+int try_pwmngr_connect() {
+
+    int timeout    = 1;
+    int server_idx = -1;
+
     for (int i = 0; i < num_servers; i++) {
 
-        int res = pwmngr_connect(server_entries[i].ip, server_entries[i].port, server_entries[i].ca);
-        if (res) {
-            util_log(LOG_WARN, "Failed to connect to server at %s:%d using the certificate at %s!",
-                     server_entries[i].ip, server_entries[i].port, server_entries[i].ca);
-            continue;
+        if (server_entries[i].selected) {
+            server_idx = i;
+            break;
         }
+    }
 
+    if (server_idx < 0) {
+        util_log(LOG_ERROR, "No server selected!");
+        return false;
+    }
+
+retry_connect:
+
+    if (pwmngr_connect(server_entries[server_idx].ip, server_entries[server_idx].port, server_entries[server_idx].ca)) {
+        util_log(LOG_WARN, "Failed to connect to server at %s:%d using the certificate at %s!",
+                 server_entries[server_idx].ip, server_entries[server_idx].port, server_entries[server_idx].ca);
+    } else
         return true;
+
+    if (timeout <= 8) {
+        util_log(LOG_WARN, "Connection attempt failed; retrying in %d seconds!", timeout);
+        sleep(timeout);
+        timeout *= 2;
+        goto retry_connect;
     }
 
     return false;
 }
+
+#endif
 
 static void free_accounts() {
     if (!accounts)
@@ -684,18 +695,6 @@ bool create_new_account(char *email, char *uname, char *passwd, bool cloud_sync,
     SyncJob cacc_job = {.type = CREATE_ACC_JOB, .args = cacc_args, .on_completion = on_remote_completion};
     remote_add_job(&cacc_job);
 
-    // int create_account_res = remote_create_account(
-    //     email, new_uname_hash, new_passwd_hash, keys.auth_pk, accounts[num_accounts - 1].recovery_key,
-    //     accounts[num_accounts - 1].salt, accounts[num_accounts - 1].auth_seed_id, &tmp, &token_b64);
-
-    // accounts[num_accounts - 1].server_last_modified = tmp;
-
-    // if (create_account_res == DATA_WAIT) {
-    //     // TODO: prompt for verification code
-    // } else if (create_account_res) {
-    //     util_log(LOG_ERROR, "Failed to create account with server!");
-    // } else {
-
     //     uint8_t tag[TAG_LEN];
     //     uint8_t e_token[TOKEN_LEN];
     //     uint8_t nonce[NONCE_LEN];
@@ -717,7 +716,6 @@ bool create_new_account(char *email, char *uname, char *passwd, bool cloud_sync,
     //         util_log(LOG_ERROR, "Failed to save new token to accounts file!");
     //         return false;
     //     }
-    // }
 
 #endif
 
@@ -737,6 +735,114 @@ bool create_new_account(char *email, char *uname, char *passwd, bool cloud_sync,
 
     return true;
 }
+
+#ifndef NO_CLOUD
+
+int storage_finish_account_creation(CreateAccRet *args) {
+
+    if (!username) {
+        util_log(LOG_ERROR, "storage_finish_account_creation called with no username set!");
+        return 1;
+    }
+
+    if (args->tmstmp < 500 || !args->token_b64) {
+        util_log(LOG_ERROR, "Invalid arguments passed to storage_finish_account_creation!");
+        return 2;
+    }
+
+    uint8_t *uname_hash = sha_256_hash((uint8_t *)username, strlen(username));
+    if (!uname_hash) {
+        util_log(LOG_ERROR, "Failed to hash username to find account!");
+        return 3;
+    }
+
+    Account *acc = NULL;
+
+    for (int i = 0; i < num_accounts; i++) {
+        if (!memcmp(accounts[i].uname_hash, uname_hash, UNAME_HASH_LEN)) {
+            acc = &accounts[i];
+            break;
+        }
+    }
+
+    if (!acc) {
+        util_log(LOG_ERROR, "Failed to find account given username %s!", username);
+        return 4;
+    }
+
+    acc->server_last_modified = (int64_t)args->tmstmp;
+
+    int      token_len;
+    uint8_t *token = b64_decode(args->token_b64, &token_len);
+
+    if (!token || token_len != TOKEN_LEN) {
+        util_log(LOG_ERROR, "Failed to decode base64 token!");
+        if (token) {
+            sodium_memzero(token, token_len);
+            free(token);
+        }
+        return 5;
+    }
+
+    uint8_t tag[TAG_LEN];
+    uint8_t e_token[TOKEN_LEN];
+    uint8_t nonce[NONCE_LEN];
+    randombytes_buf(nonce, NONCE_LEN);
+    int e_token_len = aes_gcm_encrypt(token, TOKEN_LEN, keys.vault_key, nonce, NONCE_LEN, e_token, tag);
+
+    sodium_memzero(token, TOKEN_LEN);
+    free(token);
+
+    if (e_token_len != TOKEN_LEN) {
+        util_log(LOG_ERROR, "Failed to encrypt token for storage!");
+        return 6;
+    }
+
+    memcpy(accounts[num_accounts - 1].e_token, nonce, NONCE_LEN);
+    memcpy(accounts[num_accounts - 1].e_token + NONCE_LEN, tag, TAG_LEN);
+    memcpy(accounts[num_accounts - 1].e_token + NONCE_LEN + TAG_LEN, e_token, TOKEN_LEN);
+
+    if (!save_accounts()) {
+        util_log(LOG_ERROR, "Failed to save new token to accounts file!");
+        return 7;
+    }
+
+    return 0;
+}
+
+int storage_update_user_email(uint8_t *uname_hash, char *new_email) {
+
+    if (!uname_hash || !new_email) {
+        util_log(LOG_ERROR, "Null args passed to storage_update_user_email!");
+        return 1;
+    }
+
+    Account *acc = NULL;
+
+    for (int i = 0; i < num_accounts; i++) {
+        if (!memcmp(accounts[i].uname_hash, uname_hash, UNAME_HASH_LEN)) {
+            acc = &accounts[i];
+            break;
+        }
+    }
+
+    if (!acc) {
+        util_log(LOG_ERROR, "Failed to find account from provided uname hash!");
+        return 2;
+    }
+
+    free(acc->email);
+    acc->email = new_email;
+
+    if (!save_accounts()) {
+        util_log(LOG_ERROR, "Failed to save updated accounts!");
+        return 3;
+    }
+
+    return 0;
+}
+
+#endif
 
 static bool delete_user_data(char *uname) {
     char *vault_path = storage_get_user_vault_path(uname);
@@ -783,6 +889,48 @@ static bool delete_user_data(char *uname) {
     util_log(LOG_DEBUG, "No preferences found for user %s", uname);
     return true;
 }
+
+#ifndef NO_CLOUD
+
+int storage_cancel_cacc() {
+
+    if (!username) {
+        util_log(LOG_ERROR, "storage_cancel_cacc called with no username set!");
+        return 1;
+    }
+
+    if (!delete_user_data(username)) {
+        util_log(LOG_ERROR, "Failed to delete user data while cleaning up partially-created account!");
+        return 2;
+    }
+
+    uint8_t *uname_hash = sha_256_hash((uint8_t *)username, strlen(username));
+    for (int i = 0; i < num_accounts; i++) {
+        if (!memcmp(accounts[i].uname_hash, uname_hash, HASH_LEN)) {
+            free(uname_hash);
+
+            for (int j = i; j < num_accounts - 1; j++)
+                accounts[j] = accounts[j + 1];
+
+            num_accounts--;
+            accounts = ec_realloc(accounts, sizeof(Account) * num_accounts);
+            if (!accounts)
+                return 3;
+
+            if (!save_accounts()) {
+                util_log(LOG_ERROR, "Failed to remove account from file!");
+                return 4;
+            }
+            return 0;
+        }
+    }
+
+    free(uname_hash);
+    util_log(LOG_FATAL, "Could not find user account to delete");
+    return 5;
+}
+
+#endif
 
 bool storage_delete_account(char *uname) {
 

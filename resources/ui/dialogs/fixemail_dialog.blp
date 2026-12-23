@@ -1,0 +1,39 @@
+using Gtk 4.0;
+
+Window dialog {
+    modal: true;
+    title: "Invalid/Duplicate Email";
+    default-width: 350;
+
+    Box {
+        orientation: vertical;
+        spacing: 12;
+        margin-top: 12;
+        margin-bottom: 12;
+        margin-start: 12;
+        margin-end: 12;
+
+        Label {
+            label: _("The email you entered is either invalid (not a real email address) or is already being used in the server you selected. If you believe this is an error amd there should be no account registered with this email, contact your server administrator.");
+            wrap: true;
+        }
+
+        Entry email_entry {
+            placeholder-text: "Enter new email…";
+        }
+
+        Box {
+            orientation: horizontal;
+            halign: center;
+            spacing: 12;
+
+            Button cancel_btn {
+                label: "Cancel";
+            }
+
+            Button conf_btn {
+                label: "Confirm";
+            }
+        }
+    }
+}

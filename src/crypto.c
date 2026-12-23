@@ -224,15 +224,18 @@ char *gen_passwd(int len, char *special, bool digits, bool uppers, bool lowers) 
 
 int aes_gcm_encrypt(uint8_t *plaintext, int plaintext_len, uint8_t *key, uint8_t *iv, int iv_len, uint8_t *ciphertext,
                     uint8_t *tag) {
-    X(iv_len);
-    unsigned long long ciphertext_len;
+    if (plaintext_len < 0 || iv_len != crypto_aead_aes256gcm_NPUBBYTES)
+        return -1;
 
-    crypto_aead_aes256gcm_encrypt(ciphertext, &ciphertext_len, plaintext, plaintext_len, NULL, 0, NULL, iv, key);
+    unsigned long long tag_len = 0;
 
-    // libsodium appends tag to ciphertext; extract last 16 bytes
-    memcpy(tag, ciphertext + ciphertext_len - crypto_aead_aes256gcm_ABYTES, crypto_aead_aes256gcm_ABYTES);
+    int ret = crypto_aead_aes256gcm_encrypt_detached(ciphertext, tag, &tag_len, plaintext,
+                                                     (unsigned long long)plaintext_len, NULL, 0, NULL, iv, key);
 
-    return ciphertext_len > 0 ? (int)ciphertext_len - (int)TAG_LEN : (int)ciphertext_len;
+    if (ret != 0 || tag_len != crypto_aead_aes256gcm_ABYTES)
+        return -1;
+
+    return plaintext_len;
 }
 
 int aes_gcm_decrypt(uint8_t *ciphertext, int ciphertext_len, uint8_t *key, uint8_t *iv, int iv_len, uint8_t *tag,

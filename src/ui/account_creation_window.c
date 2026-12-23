@@ -7,32 +7,285 @@
 
 G_DEFINE_FINAL_TYPE(AccountCreationWindow, account_creation_window, GTK_TYPE_BOX)
 
+#ifndef NO_CLOUD
+
+void on_remote_account_created(const int ret_val, const char *msg, void *args);
+
+typedef struct _FixEmailDialogData {
+    GtkWidget     *dialog;
+    GtkWidget     *email_entry;
+    CreateAccArgs *retry_args;
+} FixEmailDialogData;
+
+typedef struct _VeriCodeDialogData {
+    GtkWidget *dialog;
+    GtkWidget *code_entry;
+} VeriCodeDialogData;
+
+static int job_push_attempts = 0;
+
+static gboolean show_mainwin_cb(gpointer data) {
+
+    X(data);
+
+    MainWindow *mainwin = g_object_new(MAIN_WINDOW_TYPE, NULL);
+    register_actions(mainwin);
+    gtk_window_set_child(GTK_WINDOW(root_window), GTK_WIDGET(mainwin));
+
+    return G_SOURCE_REMOVE;
+}
+
+static gboolean warn_update_failed(gpointer data) {
+
+    X(data);
+
+    util_nonfatal_d(
+        "Failed to update account timestamp/token! This may cause the client and server to be out of sync.");
+
+    return G_SOURCE_REMOVE;
+}
+
+static gboolean warn_queue_full(gpointer data) {
+
+    X(data);
+
+    util_nonfatal_d("Failed to push createaccount job to queue (queue full)! Retrying in 10 seconds...");
+
+    return G_SOURCE_REMOVE;
+}
+
+static gboolean warn_outstanding_code(gpointer data) {
+
+    X(data);
+
+    if (storage_cancel_cacc())
+        util_nonfatal_d("Failed to undo account creation! This may result in corrupted data.");
+
+    util_nonfatal_d(
+        "Provided email already has an outstanding verification code! Reenter the code or use a different email.");
+
+    return G_SOURCE_REMOVE;
+}
+
+static gboolean server_connect_failed(gpointer data) {
+
+    X(data);
+
+    if (storage_cancel_cacc())
+        util_nonfatal_d("Failed to undo account creation! This may result in corrupted data.");
+
+    util_nonfatal_d(
+        "Failed find or connect to selected server! If you did not select a server, select or add one in the menu on "
+        "the login page; if you had selected a server, make sure you have access to it (internet connection or "
+        "authentication on a private network) and the server is running correctly.");
+
+    LoginWindow *loginwin = g_object_new(LOGIN_WINDOW_TYPE, NULL);
+    gtk_window_set_child(GTK_WINDOW(root_window), GTK_WIDGET(loginwin));
+
+    return G_SOURCE_REMOVE;
+}
+
+static void on_resend_vericode_clicked(GtkButton *button, gpointer user_data) {
+
+    X(button);
+    X(user_data);
+}
+
+static void on_submit_vericode_clicked(GtkButton *button, gpointer user_data) {
+
+    X(button);
+    X(user_data);
+}
+
+static gboolean code_prompt(gpointer data) {
+
+    X(data);
+
+    GtkBuilder *builder = gtk_builder_new_from_resource("/com/samuelf09/passwdmngr/vericode_dialog.ui");
+
+    GtkWidget *dialog     = GTK_WIDGET(gtk_builder_get_object(builder, "dialog"));
+    GtkWidget *code_entry = GTK_WIDGET(gtk_builder_get_object(builder, "code_entry"));
+    GtkWidget *resend_btn = GTK_WIDGET(gtk_builder_get_object(builder, "resend_btn"));
+    GtkWidget *submit_btn = GTK_WIDGET(gtk_builder_get_object(builder, "submit_btn"));
+
+    gtk_window_set_transient_for(GTK_WINDOW(dialog), GTK_WINDOW(root_window));
+
+    VeriCodeDialogData *dialog_data = g_new0(VeriCodeDialogData, 1);
+    dialog_data->dialog             = dialog;
+    dialog_data->code_entry         = code_entry;
+
+    g_signal_connect(resend_btn, "clicked", G_CALLBACK(on_resend_vericode_clicked), dialog_data);
+    g_signal_connect(submit_btn, "clicked", G_CALLBACK(on_submit_vericode_clicked), dialog_data);
+
+    gtk_window_present(GTK_WINDOW(dialog));
+
+    return G_SOURCE_REMOVE;
+}
+
+static gboolean fatal_quit(gpointer data) {
+
+    X(data);
+
+    g_application_quit(G_APPLICATION(passwdmngr));
+
+    return G_SOURCE_REMOVE;
+}
+
+static void on_cancel_fixemail_clicked(GtkButton *button, gpointer user_data) {
+    X(button);
+
+    if (storage_cancel_cacc())
+        util_nonfatal_d("Failed to undo account creation! This may result in corrupted data.");
+
+    gtk_window_destroy(GTK_WINDOW(((FixEmailDialogData *)user_data)->dialog));
+    g_free(user_data);
+
+    LoginWindow *loginwin = g_object_new(LOGIN_WINDOW_TYPE, NULL);
+    gtk_window_set_child(GTK_WINDOW(root_window), GTK_WIDGET(loginwin));
+}
+
+static void on_confirm_fixemail_clicked(GtkButton *button, gpointer user_data) {
+    X(button);
+
+    FixEmailDialogData *data = (FixEmailDialogData *)user_data;
+
+    char *new_email = (char *)gtk_editable_get_text(GTK_EDITABLE(data->email_entry));
+
+    util_log(LOG_DEBUG, "Retrying CREATEACC job with new email");
+
+    if (storage_update_user_email(data->retry_args->username_hash, new_email)) {
+        util_nonfatal_d("Failed to update user email!");
+        return;
+    }
+
+    data->retry_args->email = new_email;
+
+    SyncJob *retry_job       = ec_calloc(1, sizeof(SyncJob));
+    retry_job->type          = CREATE_ACC_JOB;
+    retry_job->args          = data->retry_args;
+    retry_job->on_completion = on_remote_account_created;
+
+    remote_add_job(retry_job);
+
+    gtk_window_destroy(GTK_WINDOW(data->dialog));
+    g_free(user_data);
+}
+
+static gboolean invalid_email(gpointer data) {
+
+    GtkBuilder *builder = gtk_builder_new_from_resource("/com/samuelf09/passwdmngr/fixemail_dialog.ui");
+
+    GtkWidget *dialog      = GTK_WIDGET(gtk_builder_get_object(builder, "dialog"));
+    GtkWidget *email_entry = GTK_WIDGET(gtk_builder_get_object(builder, "email_entry"));
+    GtkWidget *cancel_btn  = GTK_WIDGET(gtk_builder_get_object(builder, "cancel_btn"));
+    GtkWidget *conf_btn    = GTK_WIDGET(gtk_builder_get_object(builder, "conf_btn"));
+
+    gtk_window_set_transient_for(GTK_WINDOW(dialog), GTK_WINDOW(root_window));
+
+    FixEmailDialogData *dialog_data = g_new0(FixEmailDialogData, 1);
+    dialog_data->dialog             = dialog;
+    dialog_data->email_entry        = email_entry;
+    dialog_data->retry_args         = (CreateAccArgs *)data;
+
+    g_signal_connect(cancel_btn, "clicked", G_CALLBACK(on_cancel_fixemail_clicked), dialog_data);
+    g_signal_connect(conf_btn, "clicked", G_CALLBACK(on_confirm_fixemail_clicked), dialog_data);
+
+    gtk_window_present(GTK_WINDOW(dialog));
+
+    return G_SOURCE_REMOVE;
+}
+
 void on_remote_account_created(const int ret_val, const char *msg, void *args) {
 
     X(msg);
-    X(args);
 
     switch (ret_val) {
-    case 0:
-        // show 'ok' notification
-        break;
-    case -1:
-        // show 'queue full' notification and retry later
+
+    case 0: // ok
+
+        if (storage_finish_account_creation((CreateAccRet *)args))
+            g_idle_add(warn_update_failed, NULL);
+        else
+            util_log(LOG_INFO, "Remote account creation ok");
+
+        g_idle_add(show_mainwin_cb, NULL);
+
         break;
 
-    default:
-        // show generic error
+    case E_JOBQUEUEFULL: // job queue full
+
+        if (job_push_attempts > 3) {
+            util_log(LOG_FATAL, "Failed to push CREATEACC job to queue!");
+            g_idle_add(fatal_quit, NULL);
+            break;
+        }
+
+        job_push_attempts++;
+        util_log(LOG_WARN, "Failed to push CREATEACC job to queue; retrying in 10 seconds. (attempt %d/3)",
+                 job_push_attempts);
+
+        g_idle_add(warn_queue_full, NULL);
+        sleep(10);
+
+        SyncJob *retry_job       = ec_calloc(1, sizeof(SyncJob));
+        retry_job->type          = CREATE_ACC_JOB;
+        retry_job->args          = ((CreateAccRet *)args)->retry_args;
+        retry_job->on_completion = on_remote_account_created;
+
+        remote_add_job(retry_job);
+
+        break;
+
+    case -1: // failed to connect to server
+
+        util_log(LOG_ERROR, "Failed to connect to selected server!");
+        g_idle_add(server_connect_failed, NULL);
+
+        break;
+
+    case 1: // prompt for verification code
+
+        util_log(LOG_INFO, "Successful response from server; waiting for verification code from user");
+        g_idle_add(code_prompt, NULL);
+
+        break;
+
+    case 2: // invalid email
+
+        util_log(LOG_ERROR, "Invalid/duplicate email address %s!", ((CreateAccRet *)args)->retry_args->email);
+        g_idle_add(invalid_email, ((CreateAccRet *)args)->retry_args);
+
+        break;
+
+    case 3: // outstanding verification code
+
+        util_log(LOG_ERROR,
+                 "Provided email already has an outstanding verification code! Reenter the code or switch email");
+        g_idle_add(warn_outstanding_code, NULL); // resets account creation
+
+        break;
+
+    default: // unknown/unexpected error
+
+        util_log(
+            LOG_FATAL,
+            "Unexpected error while trying to create remote account: remote_create_account returned unhandled code %d!",
+            (int)((CreateAccRet *)args)->tmstmp);
+        g_idle_add(fatal_quit, NULL);
         break;
     }
 }
+#endif
 
 static void on_create_account_clicked(GtkButton *button, AccountCreationWindow *self) {
     X(button);
-    char *email          = strdup(gtk_editable_get_text(GTK_EDITABLE(self->email_entry)));
+#ifndef NO_CLOUD
+    char *email      = strdup(gtk_editable_get_text(GTK_EDITABLE(self->email_entry)));
+    bool  cloud_sync = gtk_check_button_get_active(GTK_CHECK_BUTTON(self->cloud_enabled_btn));
+#endif
     char *uname          = strdup(gtk_editable_get_text(GTK_EDITABLE(self->uname_entry)));
     char *passwd         = strdup(gtk_editable_get_text(GTK_EDITABLE(self->passwd_entry)));
     char *confirm_passwd = strdup(gtk_editable_get_text(GTK_EDITABLE(self->confirm_passwd_entry)));
-    bool  cloud_sync     = gtk_check_button_get_active(GTK_CHECK_BUTTON(self->cloud_enabled_btn));
 
     if (strlen(uname) == 0 || strlen(passwd) == 0 || strlen(confirm_passwd) == 0) {
         util_nonfatal_d("Could not create account: fields cannot be blank");
@@ -44,22 +297,28 @@ static void on_create_account_clicked(GtkButton *button, AccountCreationWindow *
 
     if (!strcmp(passwd, confirm_passwd)) {
 
+#ifndef NO_CLOUD
         bool res = create_new_account(email, uname, passwd, cloud_sync, on_remote_account_created);
+#else
+        bool res = create_new_account(NULL, uname, passwd, false, NULL);
+#endif
         if (!res) {
             util_nonfatal_d("Could not create account; check log for more information");
             free(uname);
             free(passwd);
             free(confirm_passwd);
         } else {
-            MainWindow *mainwin = g_object_new(MAIN_WINDOW_TYPE, NULL);
-            register_actions(mainwin);
-            gtk_window_set_child(GTK_WINDOW(root_window), GTK_WIDGET(mainwin));
-
-            util_log(LOG_INFO, "New user %s: login successful", uname);
-
+            util_log(LOG_INFO, "New user %s: local login successful", uname);
             free(uname);
             free(passwd);
             free(confirm_passwd);
+
+#ifdef NO_CLOUD
+            MainWindow *mainwin = g_object_new(MAIN_WINDOW_TYPE, NULL);
+            register_actions(mainwin);
+            gtk_window_set_child(GTK_WINDOW(root_window), GTK_WIDGET(mainwin));
+            // #else wait on job callback
+#endif
         }
     } else {
         util_nonfatal_d("Could not create account: passwords do not match");

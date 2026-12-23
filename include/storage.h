@@ -47,7 +47,7 @@ bool init_servers();
 bool save_servers();
 void free_servers();
 
-bool try_pwmngr_connect();
+int try_pwmngr_connect();
 
 bool load_accounts();
 bool init_accounts();
@@ -61,6 +61,9 @@ UserPref *get_user_prefs(char *uname);
 
 bool create_new_account(char *email, char *uname, char *passwd, bool cloud_sync,
                         sync_job_completion_cb *on_remote_completion);
+int  storage_finish_account_creation(CreateAccRet *args);
+int  storage_update_user_email(uint8_t *uname_hash, char *new_email);
+int  storage_cancel_cacc();
 bool storage_delete_account(char *uname);
 bool storage_change_passwd(char *uname, char *new_pass);
 
