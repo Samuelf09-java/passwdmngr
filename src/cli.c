@@ -1440,7 +1440,8 @@ static int run_inspect(char *path, bool hexdump) {
                       sizeof(acc_hdr->num_accounts), false);
             printf("\n\n");
 
-            if ((fsize - sizeof(AccountHeader)) % sizeof(Account)) {
+            // assume minimum 5 bytes for email (uint16_t + char + '@' + char)
+            if (((int)((fsize - sizeof(AccountHeader)) / (sizeof(Account) + 5)) - (int)acc_hdr->num_accounts) < 0) {
                 printf("File is corrupted/truncated; printing raw remaining data:\n");
                 print_hex(data_buf + sizeof(AccountHeader), fsize - sizeof(AccountHeader), false);
                 printf("\n\n");
@@ -1448,14 +1449,48 @@ static int run_inspect(char *path, bool hexdump) {
                 return 0;
             }
 
-            int num_data_accounts = (fsize - sizeof(AccountHeader)) / sizeof(Account);
+            uint8_t *email_ptr = data_buf + sizeof(AccountHeader) + ACCOUNT_SIZE * acc_hdr->num_accounts;
+
+            int remaining_email_len = (int)(email_ptr - data_buf);
+
             for (uint8_t *p = data_buf + sizeof(AccountHeader);
-                 p < data_buf + sizeof(AccountHeader) + num_data_accounts * sizeof(Account); p += sizeof(Account)) {
-                printf("Account %lu:\n", (int)(p - (data_buf + sizeof(AccountHeader))) / sizeof(Account) + 1);
+                 p < data_buf + sizeof(AccountHeader) + acc_hdr->num_accounts * ACCOUNT_SIZE; p += ACCOUNT_SIZE) {
+                printf("Account %lu:\n", (int)(p - (data_buf + sizeof(AccountHeader))) / ACCOUNT_SIZE + 1);
                 printf("uname_hash: ");
                 print_hex(p, HASH_LEN, false);
                 printf("\npasswd_hash: ");
                 print_hex(p + HASH_LEN, HASH_LEN + SALT_LEN, false);
+                printf("\nrecovery_key: ");
+                print_hex(p + HASH_LEN * 2 + SALT_LEN, RK_LEN, false);
+                printf("\nauth_seed_id: ");
+                print_hex(p + HASH_LEN * 2 + SALT_LEN + RK_LEN, sizeof(uint64_t), false);
+                printf("\nsalt: ");
+                print_hex(p + HASH_LEN * 2 + SALT_LEN + RK_LEN + sizeof(uint64_t), SALT_LEN, false);
+                printf("\nencrypted_token: ");
+                print_hex(p + (HASH_LEN + SALT_LEN) * 2 + RK_LEN + sizeof(uint64_t), E_TOKEN_LEN, false);
+                printf("\nserver_last_modified: ");
+                print_hex(p + (HASH_LEN + SALT_LEN) * 2 + RK_LEN + sizeof(uint64_t) + E_TOKEN_LEN, sizeof(int64_t),
+                          false);
+
+                if (remaining_email_len < 2) {
+                    printf("\nNot enough remaining space for uint16_t email_len!\n\n");
+                    break;
+                }
+
+                printf("\nemail_len: ");
+                print_hex(email_ptr, sizeof(uint16_t), false);
+                remaining_email_len -= 2;
+
+                if (remaining_email_len < *(uint16_t *)email_ptr) {
+                    printf("\nNot enough remaining space for email!\n\n");
+                    break;
+                }
+
+                printf("\nemail: ");
+                print_hex(email_ptr + 2, *(uint16_t *)email_ptr, false);
+                remaining_email_len -= *(uint16_t *)email_ptr;
+                email_ptr += 2 + *(uint16_t *)email_ptr;
+
                 printf("\n\n");
             }
 
@@ -1490,24 +1525,59 @@ static int run_inspect(char *path, bool hexdump) {
         free(real_hash);
 
         printf("Num_accounts: %d (", acc_hdr->num_accounts);
-        if ((fsize - sizeof(AccountHeader)) % sizeof(Account)) {
+        if ((fsize - sizeof(AccountHeader)) / (ACCOUNT_SIZE + 5) < acc_hdr->num_accounts) {
             printf("invalid)\nRemaining part of file is corrupted/truncated;\n"
                    "use 'inspect %s --hexdump' to see raw bytes\n",
                    path);
             free(data_buf);
             return 0;
-        }
-
-        int num_data_accounts = (fsize - sizeof(AccountHeader)) / sizeof(Account);
-        if ((int)acc_hdr->num_accounts == num_data_accounts)
+        } else
             printf("ok)\n\n");
-        else
-            printf("invalid, found %d)\n\n", num_data_accounts);
 
-        for (int i = 0; i < num_data_accounts; i++) {
-            printf("Username hash for account %d: ", i + 1);
-            print_hex(data_buf + sizeof(AccountHeader) + i * sizeof(Account), HASH_LEN, true);
-            printf("\n");
+        uint8_t *email_ptr = data_buf + sizeof(AccountHeader) + ACCOUNT_SIZE * acc_hdr->num_accounts;
+
+        int remaining_email_len = (int)(email_ptr - data_buf);
+
+        for (int i = 0; i < (int)acc_hdr->num_accounts; i++) {
+            printf("Account %d:", i + 1);
+            printf("\nUsername hash: ");
+            print_hex(data_buf + sizeof(AccountHeader) + i * ACCOUNT_SIZE, HASH_LEN, true);
+            printf("\nPassword hash: ");
+            print_hex(data_buf + sizeof(AccountHeader) + i * ACCOUNT_SIZE + HASH_LEN, HASH_LEN + SALT_LEN, true);
+            printf("\nRecovery key: ");
+            print_hex(data_buf + sizeof(AccountHeader) + i * ACCOUNT_SIZE + HASH_LEN * 2 + SALT_LEN, RK_LEN, true);
+            printf(
+                "\nAuthentication seed id: %" PRIu64,
+                *(uint64_t *)(data_buf + sizeof(AccountHeader) + i * ACCOUNT_SIZE + HASH_LEN * 2 + SALT_LEN + RK_LEN));
+            printf("\nSalt: ");
+            print_hex(data_buf + sizeof(AccountHeader) + i * ACCOUNT_SIZE + HASH_LEN * 2 + SALT_LEN + RK_LEN +
+                          sizeof(uint64_t),
+                      SALT_LEN, true);
+            printf("\nEncrypted token: ");
+            print_hex(data_buf + sizeof(AccountHeader) + i * ACCOUNT_SIZE + (HASH_LEN + SALT_LEN) * 2 + RK_LEN +
+                          sizeof(uint64_t),
+                      E_TOKEN_LEN, true);
+
+            time_t tmstmp = (time_t)(*(int64_t *)(data_buf + sizeof(AccountHeader) + i * ACCOUNT_SIZE +
+                                                  (HASH_LEN + SALT_LEN) * 2 + RK_LEN + sizeof(uint64_t) + E_TOKEN_LEN));
+            struct tm *timest = localtime(&tmstmp);
+            char       tmstr[20];
+            strftime(tmstr, sizeof(tmstr), "%m-%d-%Y %H:%M:%S", timest);
+            printf("\nLast update from server: %" PRId64 " (%s)", (int64_t)tmstmp, tmstr);
+
+            if (remaining_email_len < (*(uint16_t *)email_ptr + 2)) {
+                printf("\nNot enough remaining space for email structure!\n");
+                break;
+            }
+
+            char *email_buf = ec_malloc(*(uint16_t *)email_ptr + 1);
+            memcpy(email_buf, email_ptr + 2, *(uint16_t *)email_ptr);
+            email_buf[*(uint16_t *)email_ptr] = 0;
+            printf("\nEmail (%" PRIu16 " bytes): %s\n", *(uint16_t *)email_ptr, email_buf);
+            free(email_buf);
+
+            remaining_email_len -= (2 + *(uint16_t *)email_ptr);
+            email_ptr += (2 + *(uint16_t *)email_ptr);
         }
 
         printf("\n");
@@ -1628,7 +1698,7 @@ static int run_inspect(char *path, bool hexdump) {
     time_t     timestmp = (time_t)vlt_hdr->timestamp;
     struct tm *timest   = localtime(&timestmp);
     char       timestr[20];
-    strftime(timestr, sizeof(timestr), "%m-%d-%Y %H-%M-%S", timest);
+    strftime(timestr, sizeof(timestr), "%m-%d-%Y %H:%M:%S", timest);
     printf("Timestamp: %lu (%s)\n", vlt_hdr->timestamp, timestr);
 
     printf("Num_entries: %u\n", vlt_hdr->num_entries);
