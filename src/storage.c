@@ -695,28 +695,6 @@ bool create_new_account(char *email, char *uname, char *passwd, bool cloud_sync,
     SyncJob cacc_job = {.type = CREATE_ACC_JOB, .args = cacc_args, .on_completion = on_remote_completion};
     remote_add_job(&cacc_job);
 
-    //     uint8_t tag[TAG_LEN];
-    //     uint8_t e_token[TOKEN_LEN];
-    //     uint8_t nonce[NONCE_LEN];
-    //     randombytes_buf(nonce, NONCE_LEN);
-    //     int e_token_len = aes_gcm_encrypt(token, TOKEN_LEN, keys.vault_key, nonce, NONCE_LEN, e_token, tag);
-
-    //     if (e_token_len != TOKEN_LEN) {
-    //         sodium_memzero(token, TOKEN_LEN);
-    //         free(token);
-    //         util_log(LOG_ERROR, "Failed to encrypt token for storage!");
-    //         return false;
-    //     }
-
-    //     memcpy(accounts[num_accounts - 1].e_token, nonce, NONCE_LEN);
-    //     memcpy(accounts[num_accounts - 1].e_token + NONCE_LEN, tag, TAG_LEN);
-    //     memcpy(accounts[num_accounts - 1].e_token + NONCE_LEN + TAG_LEN, e_token, TOKEN_LEN);
-
-    //     if (!save_accounts()) {
-    //         util_log(LOG_ERROR, "Failed to save new token to accounts file!");
-    //         return false;
-    //     }
-
 #endif
 
     username = strdup(uname);

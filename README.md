@@ -67,3 +67,7 @@ sudo make install
  - OpenSSL (mainly TLS server connection)
  - cJSON (json support; vendored)
  - Linenoise-ng (CLI processing; vendored)
+
+ ## Post-Quantum Planning:
+
+ Due to recent AI-driven developments in attacks against key-exchange and signing algorithms, this project will be migrating to ML-DSA-65 for client/server authentication, and X25519MLKEM768 for encrypted communication over TLS 1.3, both provided by OpenSSL. AES256-GCM is still post-quantum secure, and will still be used to encrypt vaults and other sensitive data.

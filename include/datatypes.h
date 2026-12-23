@@ -48,6 +48,18 @@ typedef struct __attribute__((packed)) AccountHeader {
     uint32_t num_accounts;
 } AccountHeader;
 
+/*
+ * TODO: Recovery key support
+ *
+ * The recovery key is a random, non-sensitive value synced between the local account and the server. It it used to
+ * encrypt the master key (hashed master password), and the resulting encrypted data goes to the user on account
+ * creation as a 'recovery key'. Multiple keys can be made by using different salts. The recovery key value stored by
+ * the app can be rotated in order to revoke old keys. The 'keys' provided to the user should be stored securely,
+ * preferably in a separate offline, encrypted storage device, to be used as a last resort if the user forgets their
+ * password. If a key is used to access an account (instead of a password), the user should be forced to generate new
+ * recovery keys (revoking old ones) and change their password.
+ */
+
 typedef struct __attribute__((packed)) Account {
     uint8_t  uname_hash[HASH_LEN];
     uint8_t  passwd_hash[HASH_LEN + SALT_LEN];
