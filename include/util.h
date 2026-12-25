@@ -10,13 +10,8 @@ extern const char PATH_SEPARATOR;
 #define X(x) (void)(x) // suppress 'unused parameter' compiler warnings with void cast
 #define UNIMPLEMENTED util_error("This function is currently unimplemented") // mark a function as unimplemented
 
-#define is_digit(c)                                                                                                    \
-    (c == '0' || c == '1' || c == '2' || c == '3' || c == '4' || c == '5' || c == '6' || c == '7' || c == '8' ||       \
-     c == '9')
-#define is_hex(c)                                                                                                      \
-    (c == '0' || c == '1' || c == '2' || c == '3' || c == '4' || c == '5' || c == '6' || c == '7' || c == '8' ||       \
-     c == '9' || c == 'a' || c == 'b' || c == 'c' || c == 'd' || c == 'e' || c == 'f' || c == 'A' || c == 'B' ||       \
-     c == 'C' || c == 'D' || c == 'E' || c == 'F')
+#define is_digit(c) (c >= '0' && c <= '9')
+#define is_hex(c) (is_digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))
 #define is_alpha(c) ((c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a))
 #define is_horizontal_space(c) (c == ' ' || c == '\t')
 

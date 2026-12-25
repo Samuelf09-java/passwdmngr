@@ -2962,7 +2962,7 @@ static void completion_cb(const char *token, const char *full, linenoiseCompleti
     char *space = strchr(tmp, ' ');
     if (space)
         *space = '\0';
-    char *last_space = strrchr(full, ' ');
+    char *last_space = strrchr((char *)full, ' ');
 
     // complete cmd
     if (!last_space || !strcmp(first, "help")) {
@@ -3021,7 +3021,7 @@ static void completion_cb(const char *token, const char *full, linenoiseCompleti
     }
 
     // keyval
-    char *eq = strchr(token, '=');
+    char *eq = strchr((char *)token, '=');
 
     if (eq)
         check_files = true;

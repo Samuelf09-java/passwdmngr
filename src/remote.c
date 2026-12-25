@@ -1573,8 +1573,16 @@ void remote_add_job(SyncJob *job) {
     if (next_tail == jq_head) {
         util_log(LOG_ERROR, "Job queue full, dropping job");
         pthread_mutex_unlock(&jq_mut);
+        void *ret = NULL;
+        if (job->type == CREATE_ACC_JOB) {
+            ret                               = ec_calloc(1, sizeof(CreateAccRet));
+            ((CreateAccRet *)ret)->retry_args = (CreateAccArgs *)job->args;
+        } else if (job->type == FIN_CREATE_ACC_JOB) {
+            ret                                  = ec_calloc(1, sizeof(FinCreateAccRet));
+            ((FinCreateAccRet *)ret)->retry_args = (FinCreateAccArgs *)job->args;
+        }
         if (job->on_completion)
-            job->on_completion(E_JOBQUEUEFULL, "Job queue full", NULL);
+            job->on_completion(E_JOBQUEUEFULL, "Job queue full", ret);
         return;
     }
 
@@ -1728,8 +1736,65 @@ void *cloud_thread(void *arg) {
             break;
 
         case FIN_CREATE_ACC_JOB:
-            jobret(-1, "Unimplemented", NULL);
+
+            FinCreateAccArgs *fin_cacc_args = (FinCreateAccArgs *)job.args;
+            FinCreateAccRet  *fin_cacc_ret  = ec_calloc(1, sizeof(FinCreateAccRet));
+
+            if (!try_pwmngr_connect()) {
+                fin_cacc_ret->retry_args = fin_cacc_args;
+                jobret(-1, "Failed to connect to server", fin_cacc_ret);
+                break;
+            }
+
+            int fin_cacc_res = -2;
+
+            while (fin_cacc_res < -1 && timeout <= 8) {
+
+                if (timeout == 0)
+                    timeout = 1;
+                else {
+                    util_log(LOG_WARN, "FINCREATEACCOUNT request failed, retrying in %d seconds", timeout);
+                    sleep(timeout);
+                    timeout *= 2;
+                }
+
+                fin_cacc_res = remote_finish_create_account(fin_cacc_args->code, fin_cacc_args->email,
+                                                            &fin_cacc_ret->last_modified, &fin_cacc_ret->token_b64);
+
+                if (fin_cacc_res == RESPONSE_OK) {
+                    free(fin_cacc_args);
+                    jobret(0, "Account created successfully", fin_cacc_ret);
+                    goto break_fin_cacc;
+                }
+            }
+
+            if (fin_cacc_res == E_INVALIDCODE) {
+                fin_cacc_ret->retry_args = fin_cacc_args;
+                jobret(1, "Incorrect code", fin_cacc_ret);
+                goto break_fin_cacc;
+            }
+
+            if (fin_cacc_res == E_EXPIREDCODE) {
+                fin_cacc_ret->retry_args = fin_cacc_args;
+                jobret(2, "Expired code; resend required", fin_cacc_ret);
+                goto break_fin_cacc;
+            }
+
+            if (fin_cacc_res == E_INVALIDDATA) {
+                fin_cacc_ret->retry_args = fin_cacc_args;
+                jobret(3, "Code expired & removed, or never registered as sent", fin_cacc_ret);
+                goto break_fin_cacc;
+            }
+
+            free(fin_cacc_args);
+            fin_cacc_ret->last_modified = fin_cacc_res;
+            jobret(-2, "Request failed", fin_cacc_ret);
+
+        break_fin_cacc:
+            pwmngr_disconnect();
+            timeout = 0;
             break;
+
         case UPDATE_ACC_JOB:
             jobret(-1, "Unimplemented", NULL);
             break;

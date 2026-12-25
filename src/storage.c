@@ -790,6 +790,42 @@ int storage_finish_account_creation(CreateAccRet *args) {
     return 0;
 }
 
+int storage_finish_cacc_code(int code, sync_job_completion_cb *on_completion) {
+
+    if (!username) {
+        util_log(LOG_ERROR, "storage_finish_cacc_code called with no username set!");
+        return 1;
+    }
+
+    if (code > 999999) {
+        util_log(LOG_ERROR, "Invalid verification code! (must be between 0 and 999999)");
+        return 2;
+    }
+
+    uint8_t *uname_hash = sha_256_hash((uint8_t *)username, strlen(username));
+    if (!uname_hash) {
+        util_log(LOG_ERROR, "Failed to hash username to find account!");
+        return 3;
+    }
+
+    for (int i = 0; i < num_accounts; i++)
+        if (!memcmp(accounts[i].uname_hash, uname_hash, UNAME_HASH_LEN)) {
+            free(uname_hash);
+
+            FinCreateAccArgs *fin_args = ec_calloc(1, sizeof(FinCreateAccArgs));
+            fin_args->email            = accounts[i].email;
+            fin_args->code             = code;
+
+            SyncJob fin_job = {.type = FIN_CREATE_ACC_JOB, .args = fin_args, .on_completion = on_completion};
+            remote_add_job(&fin_job);
+
+            return 0;
+        }
+
+    util_log(LOG_ERROR, "No account found for user %s!", username);
+    return 4;
+}
+
 int storage_update_user_email(uint8_t *uname_hash, char *new_email) {
 
     if (!uname_hash || !new_email) {

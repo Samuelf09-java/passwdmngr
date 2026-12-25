@@ -57,7 +57,7 @@ typedef struct SyncAccRet {
 
 typedef struct CreateAccArgs {
     char    *email;
-    uint8_t *username_hash;
+    uint8_t *username_hash; // all fields except these hashes are owned by accounts array; job thread does not free them
     uint8_t *password_hash;
     uint8_t *auth_pk;
     uint8_t *rk;
@@ -70,6 +70,17 @@ typedef struct CreateAccRet {
     time_t         tmstmp;
     CreateAccArgs *retry_args; // sent only on certain failures, so the request can be retried
 } CreateAccRet;
+
+typedef struct FinCreateAccArgs {
+    char *email;
+    int   code;
+} FinCreateAccArgs;
+
+typedef struct FinCreateAccRet {
+    char             *token_b64;
+    time_t            last_modified;
+    FinCreateAccArgs *retry_args;
+} FinCreateAccRet;
 
 int  pwmngr_connect(const char *server_ip, uint16_t port, char *crt_path);
 void pwmngr_disconnect();

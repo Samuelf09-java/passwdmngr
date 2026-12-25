@@ -10,6 +10,7 @@ G_DEFINE_FINAL_TYPE(AccountCreationWindow, account_creation_window, GTK_TYPE_BOX
 #ifndef NO_CLOUD
 
 void on_remote_account_created(const int ret_val, const char *msg, void *args);
+void on_remote_code_verification(const int ret_val, const char *msg, void *args);
 
 typedef struct _FixEmailDialogData {
     GtkWidget     *dialog;
@@ -22,7 +23,8 @@ typedef struct _VeriCodeDialogData {
     GtkWidget *code_entry;
 } VeriCodeDialogData;
 
-static int job_push_attempts = 0;
+static int        job_push_attempts   = 0;
+static GtkWidget *vericode_dialog_win = NULL;
 
 static gboolean show_mainwin_cb(gpointer data) {
 
@@ -85,6 +87,15 @@ static gboolean server_connect_failed(gpointer data) {
     return G_SOURCE_REMOVE;
 }
 
+static gboolean fatal_quit(gpointer data) {
+
+    X(data);
+
+    g_application_quit(G_APPLICATION(passwdmngr));
+
+    return G_SOURCE_REMOVE;
+}
+
 static void on_resend_vericode_clicked(GtkButton *button, gpointer user_data) {
 
     X(button);
@@ -94,7 +105,31 @@ static void on_resend_vericode_clicked(GtkButton *button, gpointer user_data) {
 static void on_submit_vericode_clicked(GtkButton *button, gpointer user_data) {
 
     X(button);
-    X(user_data);
+
+    VeriCodeDialogData *data = (VeriCodeDialogData *)user_data;
+
+    const char *veri_code = gtk_editable_get_text(GTK_EDITABLE(data->code_entry));
+    char       *end;
+
+    if (!is_digit(*veri_code) || strlen(veri_code) != 6) {
+        util_nonfatal_d("Invalid verification code! (must be 6 numbers 0-9)");
+        return;
+    }
+
+    int code = (int)strtol(veri_code, &end, 10);
+
+    if (end != veri_code + 6) {
+        util_nonfatal_d("Invalid verification code! (must be 6 numbers 0-9)");
+        return;
+    }
+
+    vericode_dialog_win = data->dialog; // used to close the window later
+
+    if (storage_finish_cacc_code(code, on_remote_code_verification)) {
+        util_nonfatal_d("An error occurred while trying to verify the provided code. Please check the logs and try "
+                        "again if necessary.");
+        return;
+    }
 }
 
 static gboolean code_prompt(gpointer data) {
@@ -118,15 +153,6 @@ static gboolean code_prompt(gpointer data) {
     g_signal_connect(submit_btn, "clicked", G_CALLBACK(on_submit_vericode_clicked), dialog_data);
 
     gtk_window_present(GTK_WINDOW(dialog));
-
-    return G_SOURCE_REMOVE;
-}
-
-static gboolean fatal_quit(gpointer data) {
-
-    X(data);
-
-    g_application_quit(G_APPLICATION(passwdmngr));
 
     return G_SOURCE_REMOVE;
 }
@@ -195,6 +221,123 @@ static gboolean invalid_email(gpointer data) {
     return G_SOURCE_REMOVE;
 }
 
+static gboolean incorrect_code(gpointer data) {
+
+    X(data);
+
+    util_nonfatal_d("Incorrect verification code!");
+
+    return G_SOURCE_REMOVE;
+}
+
+static gboolean expired_code(gpointer data) {
+
+    X(data);
+
+    util_nonfatal_d("Verification code expired/bugged; try resending it.");
+
+    return G_SOURCE_REMOVE;
+}
+
+static gboolean close_vericode_dialog(gpointer data) {
+
+    X(data);
+
+    gtk_window_destroy(GTK_WINDOW(vericode_dialog_win));
+
+    return G_SOURCE_REMOVE;
+}
+
+void on_remote_code_verification(const int ret_val, const char *msg, void *args) {
+
+    X(msg);
+
+    switch (ret_val) {
+
+    case 0: // ok
+
+        // convert fin* args to the format storage_finish_account_creation expects, in case of future struct changes
+        CreateAccRet    *fin_args = ec_calloc(1, sizeof(CreateAccRet));
+        FinCreateAccRet *fin_ret  = (FinCreateAccRet *)args;
+        fin_args->tmstmp          = fin_ret->last_modified;
+        fin_args->token_b64       = fin_ret->token_b64;
+
+        if (storage_finish_account_creation(fin_args))
+            g_idle_add(warn_update_failed, NULL);
+        else
+            util_log(LOG_INFO, "Remote account creation ok");
+
+        free(fin_args);
+
+        job_push_attempts = 0;
+
+        g_idle_add(close_vericode_dialog, NULL);
+        g_idle_add(show_mainwin_cb, NULL);
+
+        break;
+
+    case E_JOBQUEUEFULL: // Job queue full
+
+        if (job_push_attempts > 3) {
+            util_log(LOG_FATAL, "Failed to push FINCREATEACC job to queue!");
+            g_idle_add(fatal_quit, NULL);
+            break;
+        }
+
+        job_push_attempts++;
+        util_log(LOG_WARN, "Failed to push FINCREATEACC job to queue; retrying in 10 seconds. (attempt %d/3)",
+                 job_push_attempts);
+
+        g_idle_add(warn_queue_full, NULL);
+        sleep(10);
+
+        SyncJob *retry_job       = ec_calloc(1, sizeof(SyncJob));
+        retry_job->type          = CREATE_ACC_JOB;
+        retry_job->args          = ((CreateAccRet *)args)->retry_args;
+        retry_job->on_completion = on_remote_account_created;
+
+        remote_add_job(retry_job);
+
+        break;
+
+    case -1: // failed to connect to server
+
+        util_log(LOG_ERROR, "Failed to connect to selected server!");
+        job_push_attempts = 0;
+        g_idle_add(server_connect_failed, NULL);
+
+        break;
+
+    case 1: // incorrect code
+
+        util_log(LOG_ERROR, "Incorrect verification code entered!");
+        job_push_attempts = 0;
+        g_idle_add(incorrect_code, NULL);
+
+        break;
+
+    case 2: // E_EXPIRED_CODE (not removed from server-side array yet)
+    case 3: // E_INVALID_DATA (code expired and removed, or never added to array (bug))
+
+        util_log(LOG_ERROR, "Verification code expired or bugged; resend required");
+        job_push_attempts = 0;
+        g_idle_add(expired_code, NULL);
+
+        break;
+
+    default: // unknown/unexpected error
+
+        util_log(
+            LOG_FATAL,
+            "Unexpected error while trying to finish creating remote account: remote_finish_create_account returned "
+            "unhandled code %d!",
+            (int)((FinCreateAccRet *)args)->last_modified);
+        job_push_attempts = 0;
+        g_idle_add(fatal_quit, NULL);
+        break;
+    }
+}
+
 void on_remote_account_created(const int ret_val, const char *msg, void *args) {
 
     X(msg);
@@ -207,6 +350,8 @@ void on_remote_account_created(const int ret_val, const char *msg, void *args) {
             g_idle_add(warn_update_failed, NULL);
         else
             util_log(LOG_INFO, "Remote account creation ok");
+
+        job_push_attempts = 0;
 
         g_idle_add(show_mainwin_cb, NULL);
 
@@ -239,6 +384,7 @@ void on_remote_account_created(const int ret_val, const char *msg, void *args) {
     case -1: // failed to connect to server
 
         util_log(LOG_ERROR, "Failed to connect to selected server!");
+        job_push_attempts = 0;
         g_idle_add(server_connect_failed, NULL);
 
         break;
@@ -246,6 +392,7 @@ void on_remote_account_created(const int ret_val, const char *msg, void *args) {
     case 1: // prompt for verification code
 
         util_log(LOG_INFO, "Successful response from server; waiting for verification code from user");
+        job_push_attempts = 0;
         g_idle_add(code_prompt, NULL);
 
         break;
@@ -253,6 +400,7 @@ void on_remote_account_created(const int ret_val, const char *msg, void *args) {
     case 2: // invalid email
 
         util_log(LOG_ERROR, "Invalid/duplicate email address %s!", ((CreateAccRet *)args)->retry_args->email);
+        job_push_attempts = 0;
         g_idle_add(invalid_email, ((CreateAccRet *)args)->retry_args);
 
         break;
@@ -261,6 +409,7 @@ void on_remote_account_created(const int ret_val, const char *msg, void *args) {
 
         util_log(LOG_ERROR,
                  "Provided email already has an outstanding verification code! Reenter the code or switch email");
+        job_push_attempts = 0;
         g_idle_add(warn_outstanding_code, NULL); // resets account creation
 
         break;
@@ -271,6 +420,7 @@ void on_remote_account_created(const int ret_val, const char *msg, void *args) {
             LOG_FATAL,
             "Unexpected error while trying to create remote account: remote_create_account returned unhandled code %d!",
             (int)((CreateAccRet *)args)->tmstmp);
+        job_push_attempts = 0;
         g_idle_add(fatal_quit, NULL);
         break;
     }
