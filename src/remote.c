@@ -377,7 +377,7 @@ int remote_create_account(char *email, uint8_t *username_hash, uint8_t *password
 
 int remote_update_account(char *current_email, char *token_b64, char *email, uint8_t *username_hash,
                           uint8_t *password_hash, uint8_t *auth_pk, uint8_t *recovery_key, uint8_t *salt,
-                          uint64_t auth_seed_id) {
+                          uint64_t auth_seed_id, time_t *last_modified) {
 
     if (!current_email || !token_b64 || !auth_pk || auth_seed_id < 2) {
         util_log(LOG_ERROR, "Invalid arguments passed to remote_update_account!");
@@ -480,10 +480,20 @@ int remote_update_account(char *current_email, char *token_b64, char *email, uin
     }
 
     int code_check_res = check_response_code(response_root);
-    cJSON_Delete(response_root);
 
     if (code_check_res < 0)
         return -3;
+
+    if (!code_check_res) {
+        cJSON *tmstmp_j = cJSON_GetObjectItem(response_root, "last_modified");
+        if (!tmstmp_j || !cJSON_IsString(tmstmp_j)) {
+            util_log(LOG_ERROR, "Server response missing timestamp!");
+            return -4;
+        }
+        *last_modified = hex_to_u64(tmstmp_j->valuestring);
+    }
+
+    cJSON_Delete(response_root);
 
     return code_check_res;
 }
@@ -1795,14 +1805,207 @@ void *cloud_thread(void *arg) {
             break;
 
         case UPDATE_ACC_JOB:
-            jobret(-1, "Unimplemented", NULL);
+
+            UpdateAccArgs *update_acc_args = (UpdateAccArgs *)job.args;
+            UpdateAccRet  *update_acc_ret  = ec_calloc(1, sizeof(UpdateAccRet));
+
+            if (!try_pwmngr_connect()) {
+                update_acc_ret->retry_args = update_acc_args;
+                jobret(-1, "Failed to connect to server", update_acc_ret);
+                break;
+            }
+
+            int update_acc_res = -1;
+
+            while (update_acc_res < 0 && timeout <= 8) {
+
+                if (timeout == 0)
+                    timeout = 1;
+                else {
+                    util_log(LOG_WARN, "UPDATEACCOUNT request failed, retrying in %d seconds", timeout);
+                    sleep(timeout);
+                    timeout *= 2;
+                }
+
+                update_acc_res = remote_update_account(update_acc_args->old_email, update_acc_args->token_b64,
+                                                       update_acc_args->email, update_acc_args->username_hash,
+                                                       update_acc_args->password_hash, update_acc_args->auth_pk,
+                                                       update_acc_args->rk, update_acc_args->salt,
+                                                       update_acc_args->auth_seed_id, &update_acc_ret->last_modified);
+
+                if (update_acc_res == DATA_WAIT) {
+                    jobret(1, "Verification code sent", update_acc_args); // send args for resend job's retry args
+                    free(update_acc_ret);
+                    goto break_updateacc;
+                }
+
+                if (update_acc_res == RESPONSE_OK) {
+                    jobret(0, "Account updated successfully", update_acc_ret);
+                    goto break_updateacc;
+                }
+            }
+
+            if (update_acc_res == E_NOACCOUNT) {
+                update_acc_ret->retry_args = update_acc_args;
+                jobret(2, "No account registered under this email", update_acc_ret);
+                goto break_updateacc;
+            }
+
+            if (update_acc_res == E_EXPIREDTOKEN) {
+                update_acc_ret->retry_args = update_acc_args;
+                jobret(3, "Token expired", update_acc_ret);
+                goto break_updateacc;
+            }
+
+            if (update_acc_res == E_INVALIDTOKEN) {
+                update_acc_ret->retry_args = update_acc_args;
+                jobret(4, "Token invalid", update_acc_ret);
+                goto break_updateacc;
+            }
+
+            if (update_acc_res == E_INVALIDEMAIL || update_acc_res == E_DUPEVAL) {
+                update_acc_ret->retry_args = update_acc_args;
+                jobret(5, "Invalid/duplicate email address", update_acc_ret);
+                goto break_updateacc;
+            }
+
+            update_acc_ret->last_modified = update_acc_res;
+            jobret(-2, "Request failed", update_acc_ret);
+
+        break_updateacc:
+            pwmngr_disconnect();
+            timeout = 0;
             break;
+
         case FIN_UPDATE_ACC_JOB:
-            jobret(-1, "Unimplemented", NULL);
+
+            FinUpdateAccArgs *fin_uacc_args = (FinUpdateAccArgs *)job.args;
+            FinUpdateAccRet  *fin_uacc_ret  = ec_calloc(1, sizeof(FinUpdateAccRet));
+
+            if (!try_pwmngr_connect()) {
+                fin_uacc_ret->retry_args = fin_uacc_args;
+                jobret(-1, "Failed to connect to server", fin_uacc_ret);
+                break;
+            }
+
+            int fin_uacc_res = -1;
+
+            while (fin_uacc_res < 0 && timeout <= 8) {
+
+                if (timeout == 0)
+                    timeout = 1;
+                else {
+                    util_log(LOG_WARN, "FINUPDATEACCOUNT request failed, retrying in %d seconds", timeout);
+                    sleep(timeout);
+                    timeout *= 2;
+                }
+
+                fin_uacc_res =
+                    remote_finish_update_account(fin_uacc_args->code, fin_uacc_args->email, fin_uacc_args->old_email,
+                                                 fin_uacc_args->token_b64, &fin_uacc_ret->last_modified);
+
+                if (fin_uacc_res == RESPONSE_OK) {
+                    free(fin_uacc_args);
+                    jobret(0, "Account updated successfully", fin_uacc_ret);
+                    goto break_fin_uacc;
+                }
+            }
+
+            if (fin_uacc_res == E_NOACCOUNT) {
+                fin_uacc_ret->retry_args = fin_uacc_args;
+                jobret(1, "No account registered under this email", fin_uacc_ret);
+                goto break_fin_uacc;
+            }
+
+            if (fin_uacc_res == E_EXPIREDTOKEN) {
+                fin_uacc_ret->retry_args = fin_uacc_args;
+                jobret(2, "Token expired", fin_uacc_ret);
+                goto break_fin_uacc;
+            }
+
+            if (fin_uacc_res == E_INVALIDTOKEN) {
+                fin_uacc_ret->retry_args = fin_uacc_args;
+                jobret(3, "Token invalid", fin_uacc_ret);
+                goto break_fin_uacc;
+            }
+
+            if (fin_uacc_res == E_INVALIDCODE) {
+                fin_uacc_ret->retry_args = fin_uacc_args;
+                jobret(4, "Incorrect code", fin_uacc_ret);
+                goto break_fin_uacc;
+            }
+
+            if (fin_uacc_res == E_EXPIREDCODE) {
+                fin_uacc_ret->retry_args = fin_uacc_args;
+                jobret(5, "Expired code; resend required", fin_uacc_ret);
+                goto break_fin_uacc;
+            }
+
+            if (fin_uacc_res == E_INVALIDDATA) {
+                fin_uacc_ret->retry_args = fin_uacc_args;
+                jobret(6, "Code expired & removed, or never registered as sent", fin_uacc_ret);
+                goto break_fin_uacc;
+            }
+
+            free(fin_uacc_args);
+            fin_uacc_ret->last_modified = fin_uacc_res;
+            jobret(-2, "Request failed", fin_uacc_ret);
+
+        break_fin_uacc:
+            pwmngr_disconnect();
+            timeout = 0;
             break;
+
         case DELETE_ACC_JOB:
-            jobret(-1, "Unimplemented", NULL);
+
+            DeleteAccArgs *delacc_args = (DeleteAccArgs *)job.args;
+
+            if (!try_pwmngr_connect()) {
+                jobret(-1, "Failed to connect to server", delacc_args);
+                break;
+            }
+
+            int delacc_res = -1;
+
+            while (delacc_res < 0 && timeout <= 8) {
+
+                if (timeout == 0)
+                    timeout = 1;
+                else {
+                    util_log(LOG_WARN, "DELETEACCOUNT request failed, retrying in %d seconds", timeout);
+                    sleep(timeout);
+                    timeout *= 2;
+                }
+
+                delacc_res = remote_delete_account(delacc_args->email, delacc_args->token_b64);
+
+                if (delacc_res == RESPONSE_OK) {
+                    free(delacc_args);
+                    jobret(0, "Account successfully deleted", NULL);
+                    goto break_delacc;
+                }
+            }
+
+            if (delacc_res == E_NOACCOUNT) {
+                jobret(1, "No account registered under this email", delacc_args);
+                goto break_delacc;
+            }
+
+            if (delacc_res == E_EXPIREDTOKEN) {
+                jobret(2, "Token expired", delacc_args);
+                goto break_delacc;
+            }
+
+            if (delacc_res == E_INVALIDTOKEN) {
+                jobret(3, "Token invalid", delacc_args);
+                goto break_delacc;
+            }
+
+        break_delacc:
+            pwmngr_disconnect();
+            timeout = 0;
             break;
+
         case REQ_CODE_RESEND_JOB:
 
             ResendCodeArgs *rscode_args = (ResendCodeArgs *)job.args;
@@ -1845,48 +2048,54 @@ void *cloud_thread(void *arg) {
 
             if (rscode_res == E_NOCODEFOUND) {
                 timeout = 0;
-                if (rscode_args->mode == CREATEACC_RESEND) {
-                    int resend_create_acc_res = -1;
 
-                    while (resend_create_acc_res < 0 && timeout <= 8) {
+                int resend_req_res = -1;
 
-                        if (timeout == 0)
-                            timeout = 1;
-                        else {
-                            util_log(LOG_WARN, "CREATEACCOUNT request failed, retrying in %d seconds", timeout);
-                            sleep(timeout);
-                            timeout *= 2;
-                        }
+                while (resend_req_res < 0 && timeout <= 8) {
 
-                        CreateAccArgs *retry_create_acc_args = (CreateAccArgs *)rscode_args->retry_args;
-
-                        time_t resend_create_acc_tmstmp = 0;
-                        char  *resend_cacc_token_b64    = NULL;
-
-                        resend_create_acc_res = remote_create_account(
-                            retry_create_acc_args->email, retry_create_acc_args->username_hash,
-                            retry_create_acc_args->password_hash, retry_create_acc_args->auth_pk,
-                            retry_create_acc_args->rk, retry_create_acc_args->salt, retry_create_acc_args->auth_seed_id,
-                            &resend_create_acc_tmstmp, &resend_cacc_token_b64);
-
-                        if (resend_create_acc_res == DATA_WAIT) {
-                            jobret(0, "Code resent", NULL);
-                            goto break_rscode;
-                        }
+                    if (timeout == 0)
+                        timeout = 1;
+                    else {
+                        util_log(LOG_WARN, "%s request failed, retrying in %d seconds",
+                                 rscode_args->mode == CREATEACC_RESEND ? "CREATEACC" : "UPDATEACC", timeout);
+                        sleep(timeout);
+                        timeout *= 2;
                     }
 
-                    if (token_b64)
-                        free(token_b64);
-                    util_log(LOG_ERROR, "Server returned code %d while retrying CREATEACCOUNT request!",
-                             resend_create_acc_res);
-                    jobret(1, "Server returned unexpected code for retry request", NULL);
-                    goto break_rscode;
+                    time_t resend_req_tmstmp     = 0;
+                    char  *resend_cacc_token_b64 = NULL;
 
-                } else {
-                    // TODO: retry UPDATEACC
-                    jobret(-20, "Unimplemented", NULL);
-                    goto break_rscode;
+                    if (rscode_args->mode == CREATEACC_RESEND) {
+                        CreateAccArgs *retry_req_args = (CreateAccArgs *)rscode_args->retry_args;
+
+                        resend_req_res = remote_create_account(
+                            retry_req_args->email, retry_req_args->username_hash, retry_req_args->password_hash,
+                            retry_req_args->auth_pk, retry_req_args->rk, retry_req_args->salt,
+                            retry_req_args->auth_seed_id, &resend_req_tmstmp, &resend_cacc_token_b64);
+
+                    } else {
+
+                        UpdateAccArgs *retry_req_args = (UpdateAccArgs *)rscode_args->retry_args;
+
+                        resend_req_res = remote_update_account(
+                            retry_req_args->old_email, retry_req_args->token_b64, retry_req_args->email,
+                            retry_req_args->username_hash, retry_req_args->password_hash, retry_req_args->auth_pk,
+                            retry_req_args->rk, retry_req_args->salt, retry_req_args->auth_seed_id, &resend_req_tmstmp);
+                    }
+
+                    if (resend_req_res == DATA_WAIT) {
+                        jobret(0, "Code resent", NULL);
+                        goto break_rscode;
+                    }
                 }
+
+                if (token_b64)
+                    free(token_b64);
+
+                util_log(LOG_ERROR, "Server returned code %d while retrying %s request!", resend_req_res,
+                         rscode_args->mode == CREATEACC_RESEND ? "CREATEACC" : "UPDATEACC");
+                jobret(1, "Server returned unexpected code for retry request", NULL);
+                goto break_rscode;
             }
 
             util_log(LOG_ERROR, "Failed to resend code! (error code %d)", rscode_res);
@@ -1900,6 +2109,7 @@ void *cloud_thread(void *arg) {
         case SYNC_VAULT_JOB:
             jobret(-1, "Unimplemented", NULL);
             break;
+
         default:
             jobret(-1, "Invalid job!", NULL);
             break;

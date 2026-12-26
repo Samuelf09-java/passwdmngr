@@ -83,20 +83,41 @@ typedef struct FinCreateAccRet {
 } FinCreateAccRet;
 
 typedef struct UpdateAccArgs {
+    char *old_email;
+    char *token_b64;
 
+    // new fields (NULL if unchanged)
+    // NOTE: auth_pk & auth_seed_id MUST be changed on every account update
+    char    *email;
+    uint8_t *username_hash;
+    uint8_t *password_hash;
+    uint8_t *auth_pk;
+    uint8_t *rk;
+    uint8_t *salt;
+    uint64_t auth_seed_id;
 } UpdateAccArgs;
 
 typedef struct UpdateAccRet {
-
+    time_t         last_modified;
+    UpdateAccArgs *retry_args;
 } UpdateAccRet;
 
 typedef struct FinUpdateAccArgs {
-
+    char *old_email;
+    char *token_b64;
+    char *email;
+    int   code;
 } FinUpdateAccArgs;
 
 typedef struct FinUpdateAccRet {
-
+    time_t            last_modified;
+    FinUpdateAccArgs *retry_args;
 } FinUpdateAccRet;
+
+typedef struct DeleteAccArgs {
+    char *email;
+    char *token_b64;
+} DeleteAccArgs;
 
 typedef struct ResendCodeArgs {
     char *email;
@@ -122,7 +143,7 @@ int remote_create_account(char *email, uint8_t *username_hash, uint8_t *password
                           uint8_t *salt, uint64_t auth_seed_id, time_t *timestamp, char **token_out);
 int remote_update_account(char *current_email, char *token_b64, char *email, uint8_t *username_hash,
                           uint8_t *password_hash, uint8_t *auth_pk, uint8_t *recovery_key, uint8_t *salt,
-                          uint64_t auth_seed_id);
+                          uint64_t auth_seed_id, time_t *last_modified);
 int remote_request_code_resend(char *email, int mode, char *old_email, char *token_b64);
 int remote_finish_create_account(int verification_code, char *email, time_t *timestamp, char **token_out);
 int remote_finish_update_account(int verification_code, char *email, char *old_email, char *token_b64,
