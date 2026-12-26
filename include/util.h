@@ -23,7 +23,7 @@ extern const char PATH_SEPARATOR;
 #define MIN(a, b) (a < b ? a : b)
 #endif
 
-enum ErrorType { WARN_D, NONFATAL_D, FATAL_D };
+enum ErrorType { INFO_D, WARN_D, NONFATAL_D, FATAL_D };
 
 enum LogLevel { LOG_DEBUG, LOG_INFO, LOG_WARN, LOG_ERROR, LOG_FATAL };
 
@@ -46,6 +46,7 @@ void util_error_dialog(GtkWindow *parent, const char *msg, ErrorType error_type,
 void util_fatal_d(const char *msg);
 void util_nonfatal_d(const char *msg);
 void util_warn_d(const char *msg);
+void util_info_d(const char *msg);
 bool util_check_ptr(void *ptr, const char *msg);
 
 void  wipe_mem(void *mem, size_t bytes);

@@ -212,7 +212,9 @@ void util_error_dialog(GtkWindow *parent, const char *msg, ErrorType error_type,
 
     char *prefix = NULL;
 
-    if (error_type == WARN_D)
+    if (error_type == INFO_D)
+        prefix = "[passwdmngr/INFO]: ";
+    else if (error_type == WARN_D)
         prefix = "[passwdmngr/WARNING]: ";
     else if (error_type == NONFATAL_D)
         prefix = "[passwdmngr/ERROR]: ";
@@ -226,6 +228,11 @@ void util_error_dialog(GtkWindow *parent, const char *msg, ErrorType error_type,
     LogLevel level;
 
     switch (error_type) {
+
+    case INFO_D:
+        level = LOG_INFO;
+        break;
+
     case WARN_D:
         level = LOG_WARN;
         break;
@@ -267,6 +274,10 @@ void util_nonfatal_d(const char *msg) {
 
 void util_warn_d(const char *msg) {
     util_error_dialog(root_window, msg, WARN_D, passwdmngr);
+}
+
+void util_info_d(const char *msg) {
+    util_error_dialog(root_window, msg, INFO_D, passwdmngr);
 }
 
 bool util_check_ptr(void *ptr, const char *msg) {

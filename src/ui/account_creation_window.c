@@ -11,6 +11,7 @@ G_DEFINE_FINAL_TYPE(AccountCreationWindow, account_creation_window, GTK_TYPE_BOX
 
 void on_remote_account_created(const int ret_val, const char *msg, void *args);
 void on_remote_code_verification(const int ret_val, const char *msg, void *args);
+void on_remote_code_resent(const int ret_val, const char *msg, void *args);
 
 typedef struct _FixEmailDialogData {
     GtkWidget     *dialog;
@@ -99,7 +100,16 @@ static gboolean fatal_quit(gpointer data) {
 static void on_resend_vericode_clicked(GtkButton *button, gpointer user_data) {
 
     X(button);
-    X(user_data);
+
+    CreateAccArgs *cacc_retry = (CreateAccArgs *)user_data;
+
+    ResendCodeArgs *rscode_args = ec_calloc(1, sizeof(ResendCodeArgs));
+    rscode_args->email          = cacc_retry->email;
+    rscode_args->mode           = CREATEACC_RESEND;
+    rscode_args->retry_args     = cacc_retry;
+
+    SyncJob resend_job = {.type = REQ_CODE_RESEND_JOB, .args = rscode_args, .on_completion = on_remote_code_resent};
+    remote_add_job(&resend_job);
 }
 
 static void on_submit_vericode_clicked(GtkButton *button, gpointer user_data) {
@@ -134,8 +144,6 @@ static void on_submit_vericode_clicked(GtkButton *button, gpointer user_data) {
 
 static gboolean code_prompt(gpointer data) {
 
-    X(data);
-
     GtkBuilder *builder = gtk_builder_new_from_resource("/com/samuelf09/passwdmngr/vericode_dialog.ui");
 
     GtkWidget *dialog     = GTK_WIDGET(gtk_builder_get_object(builder, "dialog"));
@@ -149,7 +157,7 @@ static gboolean code_prompt(gpointer data) {
     dialog_data->dialog             = dialog;
     dialog_data->code_entry         = code_entry;
 
-    g_signal_connect(resend_btn, "clicked", G_CALLBACK(on_resend_vericode_clicked), dialog_data);
+    g_signal_connect(resend_btn, "clicked", G_CALLBACK(on_resend_vericode_clicked), (CreateAccArgs *)data);
     g_signal_connect(submit_btn, "clicked", G_CALLBACK(on_submit_vericode_clicked), dialog_data);
 
     gtk_window_present(GTK_WINDOW(dialog));
@@ -248,6 +256,100 @@ static gboolean close_vericode_dialog(gpointer data) {
     return G_SOURCE_REMOVE;
 }
 
+static gboolean warn_resend_failed(gpointer data) {
+
+    X(data);
+
+    util_nonfatal_d("Failed to resend code: invalid response from server. Server configuration may have changed, or "
+                    "state may be out of sync.");
+
+    return G_SOURCE_REMOVE;
+}
+
+static gboolean inform_resend_success(gpointer data) {
+
+    X(data);
+
+    util_info_d(
+        "Verification code resent! This will be a different code than before, so make sure you use the correct one.");
+
+    return G_SOURCE_REMOVE;
+}
+
+void on_remote_code_resent(const int ret_val, const char *msg, void *args) {
+
+    X(msg);
+
+    switch (ret_val) {
+
+    case 0: // ok
+
+        util_log(LOG_INFO, "Verification code resent successfully");
+        job_push_attempts = 0;
+        g_idle_add(inform_resend_success, NULL);
+
+        break;
+
+    case E_JOBQUEUEFULL: // Job queue full
+
+        if (job_push_attempts > 3) {
+            util_log(LOG_FATAL, "Failed to push RESENDCODE job to queue!");
+            g_idle_add(fatal_quit, NULL);
+            break;
+        }
+
+        job_push_attempts++;
+        util_log(LOG_WARN, "Failed to push RESENDCODE job to queue; retrying in 10 seconds. (attempt %d/3)",
+                 job_push_attempts);
+
+        g_idle_add(warn_queue_full, NULL);
+        sleep(10);
+
+        SyncJob *retry_job       = ec_calloc(1, sizeof(SyncJob));
+        retry_job->type          = REQ_CODE_RESEND_JOB;
+        retry_job->args          = (ResendCodeArgs *)args;
+        retry_job->on_completion = on_remote_code_resent;
+
+        remote_add_job(retry_job);
+
+        break;
+
+    case -2: // invalid resend mode
+
+        util_log(LOG_ERROR, "Invalid resend mode! (bug)");
+        job_push_attempts = 0;
+        g_idle_add(fatal_quit, NULL);
+
+        break;
+
+    case -1: // failed to connect to server
+
+        util_log(LOG_ERROR, "Failed to connect to selected server!");
+        job_push_attempts = 0;
+        g_idle_add(server_connect_failed, NULL);
+
+        break;
+
+    case 1: // invalid response from server on second request
+
+        util_log(LOG_WARN, "Invalid response from server on second resend attempt!");
+        job_push_attempts = 0;
+        g_idle_add(warn_resend_failed, NULL);
+
+        break;
+
+    default: // unknown/unexpected error
+
+        util_log(
+            LOG_FATAL,
+            "Unexpected error while trying to resend verification code: remote_resend_code returned unhandled code!");
+        job_push_attempts = 0;
+        g_idle_add(fatal_quit, NULL);
+
+        break;
+    }
+}
+
 void on_remote_code_verification(const int ret_val, const char *msg, void *args) {
 
     X(msg);
@@ -292,9 +394,9 @@ void on_remote_code_verification(const int ret_val, const char *msg, void *args)
         sleep(10);
 
         SyncJob *retry_job       = ec_calloc(1, sizeof(SyncJob));
-        retry_job->type          = CREATE_ACC_JOB;
-        retry_job->args          = ((CreateAccRet *)args)->retry_args;
-        retry_job->on_completion = on_remote_account_created;
+        retry_job->type          = FIN_CREATE_ACC_JOB;
+        retry_job->args          = ((FinCreateAccRet *)args)->retry_args;
+        retry_job->on_completion = on_remote_code_verification;
 
         remote_add_job(retry_job);
 
@@ -393,7 +495,7 @@ void on_remote_account_created(const int ret_val, const char *msg, void *args) {
 
         util_log(LOG_INFO, "Successful response from server; waiting for verification code from user");
         job_push_attempts = 0;
-        g_idle_add(code_prompt, NULL);
+        g_idle_add(code_prompt, args); // forward retry CreateAccArgs for resend job
 
         break;
 

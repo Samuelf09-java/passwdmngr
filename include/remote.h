@@ -82,6 +82,34 @@ typedef struct FinCreateAccRet {
     FinCreateAccArgs *retry_args;
 } FinCreateAccRet;
 
+typedef struct UpdateAccArgs {
+
+} UpdateAccArgs;
+
+typedef struct UpdateAccRet {
+
+} UpdateAccRet;
+
+typedef struct FinUpdateAccArgs {
+
+} FinUpdateAccArgs;
+
+typedef struct FinUpdateAccRet {
+
+} FinUpdateAccRet;
+
+typedef struct ResendCodeArgs {
+    char *email;
+    int   mode;
+    char *old_email;  // NULL for CREATEACC
+    char *token_b64;  // -
+    void *retry_args; // CreateAccArgs or UpdateAccArgs
+} ResendCodeArgs;
+
+// 'mode' argument to remote_request_code_resend
+#define CREATEACC_RESEND 0
+#define UPDATEACC_RESEND 1
+
 int  pwmngr_connect(const char *server_ip, uint16_t port, char *crt_path);
 void pwmngr_disconnect();
 

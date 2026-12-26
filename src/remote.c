@@ -488,9 +488,6 @@ int remote_update_account(char *current_email, char *token_b64, char *email, uin
     return code_check_res;
 }
 
-#define CREATEACC_RESEND 0
-#define UPDATEACC_RESEND 1
-
 int remote_request_code_resend(char *email, int mode, char *old_email, char *token_b64) {
     if (!email) {
         util_log(LOG_ERROR, "No email provided!");
@@ -537,9 +534,9 @@ int remote_request_code_resend(char *email, int mode, char *old_email, char *tok
         return 0;
 
     if (code_check_res)
-        return -code_check_res - 4;
+        return code_check_res;
 
-    return -2; // error because server didn't return DATA_WAIT
+    return -3; // error because server didn't return DATA_WAIT
 }
 
 int remote_finish_create_account(int verification_code, char *email, time_t *timestamp, char **token_out) {
@@ -1580,6 +1577,8 @@ void remote_add_job(SyncJob *job) {
         } else if (job->type == FIN_CREATE_ACC_JOB) {
             ret                                  = ec_calloc(1, sizeof(FinCreateAccRet));
             ((FinCreateAccRet *)ret)->retry_args = (FinCreateAccArgs *)job->args;
+        } else if (job->type == REQ_CODE_RESEND_JOB) {
+            ret = job->args;
         }
         if (job->on_completion)
             job->on_completion(E_JOBQUEUEFULL, "Job queue full", ret);
@@ -1682,9 +1681,9 @@ void *cloud_thread(void *arg) {
                 break;
             }
 
-            int create_acc_res = -2;
+            int create_acc_res = -1;
 
-            while (create_acc_res < -1 && timeout <= 8) {
+            while (create_acc_res < 0 && timeout <= 8) {
 
                 if (timeout == 0)
                     timeout = 1;
@@ -1700,9 +1699,9 @@ void *cloud_thread(void *arg) {
                     &create_acc_ret->tmstmp, &create_acc_ret->token_b64);
 
                 if (create_acc_res == DATA_WAIT) {
-                    jobret(1, "Verification code sent", NULL);
+                    jobret(1, "Verification code sent", create_acc_args); // send args for resend job's retry args
                     free(create_acc_ret);
-                    goto break_createacc;
+                    goto break_createacc_nofree;
                 }
 
                 if (create_acc_res == RESPONSE_OK) {
@@ -1746,9 +1745,9 @@ void *cloud_thread(void *arg) {
                 break;
             }
 
-            int fin_cacc_res = -2;
+            int fin_cacc_res = -1;
 
-            while (fin_cacc_res < -1 && timeout <= 8) {
+            while (fin_cacc_res < 0 && timeout <= 8) {
 
                 if (timeout == 0)
                     timeout = 1;
@@ -1805,8 +1804,99 @@ void *cloud_thread(void *arg) {
             jobret(-1, "Unimplemented", NULL);
             break;
         case REQ_CODE_RESEND_JOB:
-            jobret(-1, "Unimplemented", NULL);
+
+            ResendCodeArgs *rscode_args = (ResendCodeArgs *)job.args;
+
+            int rscode_res = -1;
+
+            if (rscode_args->mode > 1) {
+                jobret(-2, "Invalid resend mode!", NULL);
+                free(rscode_args);
+                break;
+            }
+
+            if (!try_pwmngr_connect()) {
+                jobret(-1, "Failed to connect to server", rscode_args);
+                break;
+            }
+
+            while (rscode_res < 0 && timeout <= 8) {
+
+                if (timeout == 0)
+                    timeout = 1;
+                else {
+                    util_log(LOG_WARN, "RESENDCODE request failed, retrying in %d seconds", timeout);
+                    sleep(timeout);
+                    timeout *= 2;
+                }
+
+                if (rscode_args->mode == CREATEACC_RESEND)
+                    rscode_res = remote_request_code_resend(rscode_args->email, CREATEACC_RESEND, NULL, NULL);
+                else
+                    rscode_res = remote_request_code_resend(rscode_args->email, UPDATEACC_RESEND,
+                                                            rscode_args->old_email, rscode_args->token_b64);
+
+                if (rscode_res == 0) {
+                    free(rscode_args);
+                    jobret(0, "Code resent", NULL);
+                    goto break_rscode;
+                }
+            }
+
+            if (rscode_res == E_NOCODEFOUND) {
+                timeout = 0;
+                if (rscode_args->mode == CREATEACC_RESEND) {
+                    int resend_create_acc_res = -1;
+
+                    while (resend_create_acc_res < 0 && timeout <= 8) {
+
+                        if (timeout == 0)
+                            timeout = 1;
+                        else {
+                            util_log(LOG_WARN, "CREATEACCOUNT request failed, retrying in %d seconds", timeout);
+                            sleep(timeout);
+                            timeout *= 2;
+                        }
+
+                        CreateAccArgs *retry_create_acc_args = (CreateAccArgs *)rscode_args->retry_args;
+
+                        time_t resend_create_acc_tmstmp = 0;
+                        char  *resend_cacc_token_b64    = NULL;
+
+                        resend_create_acc_res = remote_create_account(
+                            retry_create_acc_args->email, retry_create_acc_args->username_hash,
+                            retry_create_acc_args->password_hash, retry_create_acc_args->auth_pk,
+                            retry_create_acc_args->rk, retry_create_acc_args->salt, retry_create_acc_args->auth_seed_id,
+                            &resend_create_acc_tmstmp, &resend_cacc_token_b64);
+
+                        if (resend_create_acc_res == DATA_WAIT) {
+                            jobret(0, "Code resent", NULL);
+                            goto break_rscode;
+                        }
+                    }
+
+                    if (token_b64)
+                        free(token_b64);
+                    util_log(LOG_ERROR, "Server returned code %d while retrying CREATEACCOUNT request!",
+                             resend_create_acc_res);
+                    jobret(1, "Server returned unexpected code for retry request", NULL);
+                    goto break_rscode;
+
+                } else {
+                    // TODO: retry UPDATEACC
+                    jobret(-20, "Unimplemented", NULL);
+                    goto break_rscode;
+                }
+            }
+
+            util_log(LOG_ERROR, "Failed to resend code! (error code %d)", rscode_res);
+            jobret(-3, "Unexpected error while attempting to resend code!", NULL);
+
+        break_rscode:
+            pwmngr_disconnect();
+            timeout = 0;
             break;
+
         case SYNC_VAULT_JOB:
             jobret(-1, "Unimplemented", NULL);
             break;
