@@ -102,6 +102,8 @@ int load_servers() {
     num_servers    = cJSON_GetArraySize(servers_array);
     server_entries = ec_malloc(sizeof(ServerEntry) * num_servers);
 
+    int num_selected = 0;
+
     for (int i = 0; i < num_servers; i++) {
         cJSON *entry      = cJSON_GetArrayItem(servers_array, i);
         cJSON *ip_j       = cJSON_GetObjectItem(entry, "ip");
@@ -120,11 +122,20 @@ int load_servers() {
         server_entries[i].selected = (int)(cJSON_IsTrue(selected_j));
         server_entries[i].ca       = strdup(ca_j->valuestring);
 
+        if (server_entries[i].selected)
+            num_selected++;
+
         util_log(LOG_DEBUG, "Got server with ip %s:%d; selected: %s; ca: %s", server_entries[i].ip,
                  server_entries[i].port, server_entries[i].selected ? "true" : "false", server_entries[i].ca);
     }
 
     cJSON_Delete(root);
+
+    if (num_selected > 1) {
+        util_log(LOG_ERROR, "More than one server selected!");
+        return -5;
+    }
+
     return num_servers;
 }
 
@@ -195,6 +206,43 @@ void free_servers() {
     free(server_entries);
     server_entries = NULL;
     num_servers    = 0;
+}
+
+int storage_add_server(ServerEntry *e) {
+
+    server_entries = ec_realloc(server_entries, (num_servers + 1) * sizeof(ServerEntry));
+    if (!server_entries) {
+        util_log(LOG_FATAL, "Failed to realloc server_entries array!");
+        return -1;
+    }
+
+    server_entries[num_servers++] = *e;
+
+    // transfer ownership
+    e->ip = strdup(e->ip);
+    e->ca = strdup(e->ca);
+
+    return save_servers() ? 0 : -2;
+}
+
+int storage_remove_server(int idx) {
+
+    if (idx >= num_servers || idx < 0)
+        return -1; // out-of-bounds access
+
+    free(server_entries[idx].ip);
+    free(server_entries[idx].ca);
+
+    for (int i = idx; i < num_servers - 1; i++)
+        server_entries[i] = server_entries[i + 1];
+
+    server_entries = ec_realloc(server_entries, --num_servers * sizeof(ServerEntry));
+    if (!server_entries) {
+        util_log(LOG_FATAL, "Failed to realloc servers array!");
+        return -2;
+    }
+
+    return 0;
 }
 
 int try_pwmngr_connect() {

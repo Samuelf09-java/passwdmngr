@@ -100,8 +100,8 @@ static bool app_init() {
         return false;
     }
 
-    if (!load_servers()) {
-        util_log(LOG_FATAL, "Failed to load server list from servers.bin!");
+    if (load_servers() < 0) {
+        util_log(LOG_FATAL, "Failed to load server list from servers.json!");
         return false;
     }
 

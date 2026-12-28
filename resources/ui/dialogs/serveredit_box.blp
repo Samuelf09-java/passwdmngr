@@ -1,0 +1,70 @@
+using Gtk 4.0;
+
+template $ServerEditBox: Box {
+    orientation: vertical;
+    spacing: 12;
+    margin-top: 15;
+    margin-bottom: 15;
+    margin-start: 15;
+    margin-end: 15;
+
+    Label {
+        label: _("Configure server entry");
+    }
+
+    Box {
+        orientation: horizontal;
+
+        Label {
+            label: _("Server IP: ");
+        }
+
+        Entry ip_entry {
+            hexpand: true;
+        }
+    }
+
+    Box {
+        orientation: horizontal;
+
+        Label {
+            label: _("Server Port: ");
+        }
+
+        Entry port_entry {
+            hexpand: true;
+        }
+    }
+
+    Box {
+        orientation: horizontal;
+
+        Label {
+            label: _("Certificate Authority: ");
+        }
+
+        Label ca_path_lbl {
+            margin-end: 10;
+        }
+
+        Button select_ca_button {
+            label: _("Select File");
+            clicked => $on_select_ca_clicked();
+        }
+    }
+
+    Box {
+        orientation: horizontal;
+        spacing: 12;
+
+        Button save_button {
+            label: "Save";
+            clicked => $on_save_clicked();
+        }
+
+        Button cancel_button {
+            label: "Cancel";
+            clicked => $on_cancel_clicked();
+        }
+    }
+}

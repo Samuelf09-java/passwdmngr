@@ -29,12 +29,15 @@
 
 typedef enum _ImportMode { REPLACE, OVERWRITE, PROMPT } ImportMode;
 
-extern int          num_accounts;
+extern int num_accounts;
+extern int num_entries;
+extern int num_servers;
+
 extern Account     *accounts;
 extern PasswdEntry *entries;
+extern ServerEntry *server_entries;
 
 extern char *username;
-extern int   num_entries;
 
 #ifndef NO_CLOUD
 extern char *token_b64;
@@ -46,6 +49,9 @@ int  load_servers();
 bool init_servers();
 bool save_servers();
 void free_servers();
+
+int storage_add_server(ServerEntry *e);
+int storage_remove_server(int idx);
 
 int try_pwmngr_connect();
 

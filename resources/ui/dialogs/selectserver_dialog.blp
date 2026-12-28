@@ -1,0 +1,59 @@
+using Gtk 4.0;
+
+Window dialog {
+    modal: true;
+    title: "Server selection";
+    default-width: 550;
+
+    Box {
+        orientation: vertical;
+
+        Box main_view_box {
+            orientation: vertical;
+            spacing: 12;
+            margin-top: 12;
+            margin-bottom: 12;
+            margin-start: 12;
+            margin-end: 12;
+
+            Label {
+                label: _("Select the server you want to use for cloud syncing");
+                halign: center;
+            }
+
+            Box {
+                orientation: vertical;
+                halign: center;
+                spacing: 12;
+
+                Box servers_box {
+                    orientation: vertical;
+                    spacing: 12;
+                }
+
+                Button add_server_btn {
+                    label: _("Add server");
+                }
+            }
+
+            Box {
+                orientation: horizontal;
+                halign: center;
+                spacing: 12;
+
+                Button cancel_btn {
+                    label: "Cancel";
+                }
+
+                Button save_btn {
+                    label: "Save Selection";
+                }
+            }
+        }
+
+        Box edit_area {
+            orientation: horizontal;
+            spacing: 12;
+        }
+    }
+}

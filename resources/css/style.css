@@ -125,3 +125,24 @@ notes_text {
     min-width: 16px;
     min-height: 16px;
 }
+
+button.edit-button {
+    min-width: 12px;
+    min-height: 12px;
+
+    padding: 0;
+    border-radius: 4px;
+
+    border: 1px solid #555;
+
+    background: #3a3a3a;
+    color: white;
+}
+
+button.edit-button:hover {
+    background: #505050;
+}
+
+button.edit-button:active {
+    background: #252525;
+}

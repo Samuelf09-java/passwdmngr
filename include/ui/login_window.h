@@ -11,4 +11,5 @@ struct _LoginWindow {
     GtkWidget *uname_entry;
     GtkWidget *passwd_entry;
     GtkWidget *login_button;
+    GtkWidget *servers_btn;
 };

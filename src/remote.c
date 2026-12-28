@@ -92,6 +92,8 @@ int remote_get_server_info(char **version, char **info, int *smtp);
 
 int pwmngr_connect(const char *server_ip, uint16_t port, char *crt_path) {
 
+    // TODO: handle hostnames (registered under /etc/hosts, or DNS) in server_ip
+
     struct sockaddr_in server_addr;
 
     socklen_t server_addr_len = sizeof(server_addr);
@@ -1460,6 +1462,7 @@ int remote_push_vault(char *email, char *token_b64, uint8_t *vault_buf, int vaul
     return 0; // response ok, server successfully received and stored new vault
 }
 
+// DEPRECATED
 int remote_sync_account(Account *acc, KeyRing *keys, char *passwd) {
     if (!try_pwmngr_connect()) {
         util_log(LOG_ERROR, "Failed to connect to remote server!");
