@@ -1,6 +1,8 @@
 #ifndef DATATYPES_H
 #define DATATYPES_H
 
+#include <openssl/evp.h>
+
 #ifndef HASH_LEN
 #define HASH_LEN 32
 #endif
@@ -21,10 +23,10 @@
 #define AES_KEY_LEN 32
 #endif
 #ifndef AUTH_PK_LEN
-#define AUTH_PK_LEN 32
+#define AUTH_PK_LEN 2592
 #endif
 #ifndef AUTH_SK_LEN
-#define AUTH_SK_LEN 64
+#define AUTH_SK_LEN 4896
 #endif
 
 // encrypted token length
@@ -34,11 +36,10 @@
 #define RK_LEN AES_KEY_LEN
 #endif
 
-typedef struct __attribute__((packed)) KeyRing {
-    uint8_t vault_key[AES_KEY_LEN];
-    uint8_t auth_pk[AUTH_PK_LEN];
-    uint8_t auth_sk[AUTH_SK_LEN];
-    uint8_t set;
+typedef struct KeyRing {
+    uint8_t   vault_key[AES_KEY_LEN];
+    EVP_PKEY *auth_keys;
+    uint8_t   set;
 } KeyRing;
 
 typedef struct __attribute__((packed)) AccountHeader {

@@ -13,3 +13,7 @@ struct _LoginWindow {
     GtkWidget *login_button;
     GtkWidget *servers_btn;
 };
+
+gboolean open_mainwin(gpointer data);
+gboolean show_warning(gpointer data);
+gboolean login_reverify_passwd(gpointer data);

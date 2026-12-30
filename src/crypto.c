@@ -1,6 +1,8 @@
 #include "crypto.h"
 #include "storage.h"
 #include "util.h"
+#include <openssl/core_names.h>
+#include <openssl/params.h>
 #include <sodium.h>
 #include <string.h>
 
@@ -82,6 +84,7 @@ uint8_t *sha_256_hash(uint8_t *data, size_t len) {
     return hash_buf;
 }
 
+// DEPRECATED
 bool derive_vault_key(const char *passwd, const uint8_t *salt, uint8_t *key_out, size_t key_len) {
     if (key_len != 32)
         return false;
@@ -105,12 +108,51 @@ bool derive_vault_key(const char *passwd, const uint8_t *salt, uint8_t *key_out,
     return res;
 }
 
+int auth_get_public_key(EVP_PKEY *keypair, uint8_t **auth_pk) {
+    size_t pk_len = AUTH_PK_LEN;
+
+    *auth_pk = ec_malloc(AUTH_PK_LEN);
+
+    if (EVP_PKEY_get_octet_string_param(keypair, OSSL_PKEY_PARAM_PUB_KEY, *auth_pk, AUTH_PK_LEN, &pk_len) != 1)
+        return 0;
+
+    return pk_len == AUTH_PK_LEN;
+}
+
+static EVP_PKEY *auth_keypair_from_seed(uint8_t *seed) {
+    EVP_PKEY_CTX *ctx     = NULL;
+    EVP_PKEY     *keypair = NULL;
+
+    ctx = EVP_PKEY_CTX_new_from_name(NULL, "ML-DSA-87", NULL);
+
+    if (!ctx)
+        goto error;
+
+    if (EVP_PKEY_keygen_init(ctx) != 1)
+        goto error;
+
+    OSSL_PARAM params[] = {OSSL_PARAM_octet_string(OSSL_PKEY_PARAM_ML_DSA_SEED, seed, 32), OSSL_PARAM_END};
+
+    if (EVP_PKEY_CTX_set_params(ctx, params) != 1)
+        goto error;
+
+    if (EVP_PKEY_generate(ctx, &keypair) != 1)
+        goto error;
+
+    EVP_PKEY_CTX_free(ctx);
+    return keypair;
+
+error:
+    EVP_PKEY_free(keypair);
+    EVP_PKEY_CTX_free(ctx);
+    return NULL;
+}
+
 // Expects allocated buffers
 int passwd_to_keys(const char *password, uint8_t **salt, int salt_len, uint64_t *auth_seed_id, uint8_t *vault_key,
-                   uint8_t *auth_pk, uint8_t *auth_sk) {
+                   EVP_PKEY **auth_keypair) {
 
-    if (!password || !salt || salt_len != SALT_LEN || !vault_key || !auth_pk || !auth_sk || !auth_seed_id ||
-        *auth_seed_id < 2)
+    if (!password || !salt || salt_len != SALT_LEN || !vault_key || !auth_keypair || !auth_seed_id || *auth_seed_id < 2)
         return -1;
 
     if (!*salt) {
@@ -142,7 +184,7 @@ int passwd_to_keys(const char *password, uint8_t **salt, int salt_len, uint64_t 
     crypto_kdf_derive_from_key(vault_key, HASH_LEN, 1, "vault-key", mkey);
     crypto_kdf_derive_from_key(auth_seed, sizeof(auth_seed), *auth_seed_id, "auth-seed", mkey);
 
-    crypto_sign_seed_keypair(auth_pk, auth_sk, auth_seed);
+    *auth_keypair = auth_keypair_from_seed(auth_seed);
 
     sodium_memzero(mkey, sizeof(mkey));
     sodium_memzero(auth_seed, sizeof(auth_seed));
@@ -152,10 +194,35 @@ int passwd_to_keys(const char *password, uint8_t **salt, int salt_len, uint64_t 
 
 int load_keys(KeyRing *keys, const char *passwd, const uint8_t *salt, const uint64_t auth_seed_id) {
     int res = passwd_to_keys(passwd, (uint8_t **)&salt, SALT_LEN, (uint64_t *)&auth_seed_id, keys->vault_key,
-                             keys->auth_pk, keys->auth_sk);
+                             &keys->auth_keys);
     if (!res)
         keys->set = 1;
     return res;
+}
+
+int auth_sign_challenge(EVP_PKEY *keypair, const uint8_t *challenge, uint8_t signature[SIGNATURE_LEN]) {
+    EVP_PKEY_CTX *ctx     = NULL;
+    size_t        sig_len = SIGNATURE_LEN;
+    int           success = 0;
+
+    ctx = EVP_PKEY_CTX_new_from_pkey(NULL, keypair, NULL);
+
+    if (!ctx)
+        goto cleanup;
+
+    if (EVP_PKEY_sign_message_init(ctx, NULL, NULL) != 1) {
+        goto cleanup;
+    }
+
+    if (EVP_PKEY_sign(ctx, signature, &sig_len, challenge, 32) != 1) {
+        goto cleanup;
+    }
+
+    success = (sig_len == SIGNATURE_LEN);
+
+cleanup:
+    EVP_PKEY_CTX_free(ctx);
+    return success;
 }
 
 char *gen_passwd(int len, char *special, bool digits, bool uppers, bool lowers) {

@@ -1,0 +1,44 @@
+using Gtk 4.0;
+
+Window dialog {
+    modal: true;
+    title: "Password Manager - Login";
+    default-width: 350;
+
+    Box {
+        orientation: vertical;
+        spacing: 12;
+        margin-top: 12;
+        margin-bottom: 12;
+        margin-start: 12;
+        margin-end: 12;
+
+        Label {
+            label: _("Your username/password was changed on a different device. Please enter your new username and password to access your account.");
+            wrap: true;
+        }
+
+        Entry uname_entry {
+            placeholder-text: _("Enter your username");
+        }
+
+        PasswordEntry passwd_entry {
+            placeholder-text: "Enter your password…";
+            show-peek-icon: true;
+        }
+
+        Box {
+            orientation: horizontal;
+            halign: center;
+            spacing: 12;
+
+            Button cancel_btn {
+                label: "Cancel";
+            }
+
+            Button login_btn {
+                label: "Login";
+            }
+        }
+    }
+}

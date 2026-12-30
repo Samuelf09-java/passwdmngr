@@ -1,6 +1,6 @@
 # Password Manager
 
-This project is a complete remake of my original password manager written in Java. I developed it in part to learn programming in C, and also to use my own design for secure password storage.
+This project is a complete remake of my original password manager written in Java. I built with the goals of learning C and improving on my old design, making a heavily security-focused application that I could use to keep my information secure.
 
 ## Features / Technical Details
 
@@ -18,9 +18,10 @@ This project is a complete remake of my original password manager written in Jav
 
     - Cloud syncing will always be an optional feature, but if it is enabled, the server only ever sees the user's encrypted vault and metadata that is already accessible without decryption.
     - It is not possible for a malicious server to read user data, as the client encrypts all sensitive data before sending it, and does not provide decryption keys. A malicious client with proper authentication may be able to obtain the encrypted vault and basic account information from the server, but it will still be unable to decrypt the vault without the master password or a recovery key. It also may be able to delete the remote vault, but this will not affect other installations using that account; they will notify the user that entries were deleted and provide instructions for data/account recovery.
-    - Server protocol is mainly JSON-based, running over an encrypted TCP/TLS connection provided by OpenSSL.
+    - Client-server communication and authentication protocols use NIST-standardized post-quantum cryptographic algorithms selected for the NSA's CNSA 2.0 suite, providing quantum-resistant key establishment and digital signatures. ML-KEM-1024 is used for key establishment within a hybrid TLS 1.3 connection, while ML-DSA-87 is used for authentication.
+    - Server protocol is mainly JSON-based, running over a TCP/TLS connection provided by OpenSSL.
     - Server supports email verification through one-time passwords, if configured by an admin.
-    - Decentralized server design: server code is available at [this repo](https://github.com/Samuelf09-Java/passwdmngr-server); users can self-host their server to retain control of their data, or use publicly available servers (once I get it set up).
+    - Decentralized server design: server code is available at [this repository](https://github.com/Samuelf09-Java/passwdmngr-server); users can self-host their server to retain control of their data, or use publicly available servers (if available).
 
 - Command line interface (`passwdmngr --cli`), allowing users to perform basic operations such as creating/deleting/viewing accounts & entries, as well as inspecting app files in PWMNGR or PWMACC format. _Note: Linenoise is currently broken on windows and I have not tested it on mac_
 
@@ -62,12 +63,8 @@ sudo make install
 
 ### Dependencies:
 
- - Gtk 4.0 (graphics)
- - Sodium (cryptography)
- - OpenSSL (mainly TLS server connection)
- - cJSON (json support; vendored)
+ - Gtk 4.10+ (graphics; not tested with versions below 4.18.6)
+ - Sodium (password/general hashing, vault encryption)
+ - OpenSSL 3.5+ (post-quantum resistant TLS 1.3 connection & digital signatures)
+ - cJSON (json parsing; vendored)
  - Linenoise-ng (CLI processing; vendored)
-
- ## Post-Quantum Planning:
-
- Due to recent AI-driven developments in attacks against key-exchange and signing algorithms, this project will be migrating to ML-DSA-65 for client/server authentication, and X25519MLKEM768 for encrypted communication over TLS 1.3, both provided by OpenSSL. AES256-GCM is still post-quantum secure, and will still be used to encrypt vaults and other sensitive data.

@@ -6,6 +6,7 @@
 #include "storage.h"
 #include "util.h"
 #include <arpa/inet.h>
+#include <netdb.h>
 #include <openssl/err.h>
 #include <openssl/ssl.h>
 #include <sodium.h>
@@ -92,68 +93,138 @@ int remote_get_server_info(char **version, char **info, int *smtp);
 
 int pwmngr_connect(const char *server_ip, uint16_t port, char *crt_path) {
 
-    // TODO: handle hostnames (registered under /etc/hosts, or DNS) in server_ip
+    struct addrinfo  hints     = {0};
+    struct addrinfo *addresses = NULL;
+    struct addrinfo *addr;
 
-    struct sockaddr_in server_addr;
+    char port_str[6];
+    snprintf(port_str, sizeof(port_str), "%u", (unsigned)port);
 
-    socklen_t server_addr_len = sizeof(server_addr);
-
-    memset(&server_addr, 0, sizeof(server_addr));
-    server_addr.sin_family = AF_INET;
-    server_addr.sin_port   = htons(port);
-    inet_pton(AF_INET, server_ip, &server_addr.sin_addr);
+    hints.ai_family   = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_protocol = IPPROTO_TCP;
 
     if (server_fd >= 0) {
         util_log(LOG_WARN, "Already connected!");
         return 0;
     }
 
-    server_fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (server_fd < 0) {
-        util_log(LOG_ERROR, "Failed to create socket!");
+    int res = getaddrinfo(server_ip, port_str, &hints, &addresses);
+
+    if (res != 0) {
+        util_log(LOG_ERROR, "Failed to resolve server: %s", gai_strerror(res));
         return 1;
     }
 
-    if (connect(server_fd, (struct sockaddr *)&server_addr, server_addr_len) < 0) {
+    server_fd = -1;
+
+    for (addr = addresses; addr != NULL; addr = addr->ai_next) {
+        int fd = socket(addr->ai_family, addr->ai_socktype, addr->ai_protocol);
+
+        if (fd < 0)
+            continue;
+
+        if (connect(fd, addr->ai_addr, addr->ai_addrlen) == 0) {
+            server_fd = fd;
+            break;
+        }
+
+        close(fd);
+    }
+
+    freeaddrinfo(addresses);
+
+    if (server_fd < 0) {
         util_log(LOG_ERROR, "Failed to connect to server!");
-        server_fd = -1;
         return 2;
     }
 
     if (!ctx) {
         ctx = SSL_CTX_new(TLS_client_method());
-        if (!SSL_CTX_load_verify_locations(ctx, crt_path, NULL)) {
-            util_log(LOG_ERROR, "Failed to load CA file for server!");
-            SSL_CTX_free(ctx);
-            ctx = NULL;
-            close(server_fd);
-            server_fd = -1;
-            return 3;
+
+        if (!ctx) {
+            util_log(LOG_ERROR, "Failed to create SSL context!");
+            goto ctx_error;
         }
+
+        if (SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION) != 1) {
+            util_log(LOG_ERROR, "Failed to require TLS 1.3!");
+            goto ctx_error;
+        }
+
+        // Require post-quantum hybrid key exchange
+        if (SSL_CTX_set1_groups_list(ctx, "SecP384r1MLKEM1024") != 1) {
+            util_log(LOG_ERROR, "Failed to configure PQ key exchange!");
+            goto ctx_error;
+        }
+
+        SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
+
+        if (SSL_CTX_load_verify_locations(ctx, crt_path, NULL) != 1) {
+            util_log(LOG_ERROR, "Failed to load CA certificate!");
+            goto ctx_error;
+        }
+
+        SSL_CTX_set_session_cache_mode(ctx, SSL_SESS_CACHE_OFF);
+        SSL_CTX_set_options(ctx, SSL_OP_NO_TICKET);
     }
 
     ssl = SSL_new(ctx);
-    SSL_set_fd(ssl, server_fd);
 
-    if (SSL_connect(ssl) <= 0) {
-        util_log(LOG_ERROR, "Failed to connect to server (handshake failed)!");
-        ERR_print_errors_fp(stderr);
-        SSL_free(ssl);
-        ssl = NULL;
-        close(server_fd);
-        server_fd = -1;
-        return 4;
+    if (!ssl) {
+        util_log(LOG_ERROR, "Failed to create SSL object!");
+        goto ssl_error;
     }
 
-    X509 *cert   = SSL_get_peer_certificate(ssl);
-    long  result = SSL_get_verify_result(ssl);
-
-    if (result != X509_V_OK) {
-        util_log(LOG_ERROR, "Certificate verification failed: %ld", result);
-        X509_free(cert);
-        return 5;
+    if (SSL_set_fd(ssl, server_fd) != 1) {
+        util_log(LOG_ERROR, "Failed to attach socket to SSL!");
+        goto ssl_error;
     }
-    X509_free(cert);
+
+    if (SSL_set1_host(ssl, server_ip) != 1) {
+        util_log(LOG_ERROR, "Failed to configure server identity verification!");
+        goto ssl_error;
+    }
+
+    struct in_addr  ipv4;
+    struct in6_addr ipv6;
+
+    if (inet_pton(AF_INET, server_ip, &ipv4) != 1 && inet_pton(AF_INET6, server_ip, &ipv6) != 1) {
+
+        if (SSL_set_tlsext_host_name(ssl, server_ip) != 1) {
+            util_log(LOG_ERROR, "Failed to configure TLS SNI!");
+            goto ssl_error;
+        }
+    }
+
+    if (SSL_connect(ssl) != 1) {
+        util_log(LOG_ERROR, "TLS handshake failed!");
+        goto ssl_error;
+    }
+
+    long verify_result = SSL_get_verify_result(ssl);
+
+    if (verify_result != X509_V_OK) {
+        util_log(LOG_ERROR, "Certificate verification failed: %s", X509_verify_cert_error_string(verify_result));
+        goto ssl_error;
+    }
+
+    if (SSL_version(ssl) != TLS1_3_VERSION) {
+        util_log(LOG_ERROR, "Unexpected TLS version!");
+        goto ssl_error;
+    }
+
+    int         negotiated_group = SSL_get_negotiated_group(ssl);
+    const char *group_name       = SSL_get0_group_name(ssl);
+
+    if (negotiated_group <= 0 || group_name == NULL || strcmp(group_name, "SecP384r1MLKEM1024") != 0) {
+
+        util_log(LOG_ERROR, "Unexpected TLS key-exchange group: %s", group_name ? group_name : "unknown");
+
+        goto ssl_error;
+    }
+
+    util_log(LOG_DEBUG, "TLS 1.3 established with post-quantum key exchange: %s", group_name);
 
     char *version      = NULL;
     char *info         = NULL;
@@ -181,6 +252,34 @@ int pwmngr_connect(const char *server_ip, uint16_t port, char *crt_path) {
     free(version);
     free(info);
     return 0;
+
+ctx_error:
+    ERR_print_errors_fp(stderr);
+
+    SSL_CTX_free(ctx);
+    ctx = NULL;
+
+    if (server_fd >= 0) {
+        close(server_fd);
+        server_fd = -1;
+    }
+
+    return 3;
+
+ssl_error:
+    ERR_print_errors_fp(stderr);
+
+    if (ssl) {
+        SSL_free(ssl);
+        ssl = NULL;
+    }
+
+    if (server_fd >= 0) {
+        close(server_fd);
+        server_fd = -1;
+    }
+
+    return 4;
 }
 
 void pwmngr_disconnect() {
@@ -223,7 +322,7 @@ int send_packet(uint8_t *data, int data_len, uint8_t *response_buf, int response
 
 int remote_get_server_info(char **version, char **info, int *smtp) {
     char *get_info_req = "GETSERVERINFO";
-    char  response_buf[1024];
+    char  response_buf[MAX_RESPONSE_LEN];
     int   returned =
         send_packet((uint8_t *)get_info_req, strlen(get_info_req), (uint8_t *)response_buf, sizeof(response_buf));
     if (returned <= 0) {
@@ -334,7 +433,7 @@ int remote_create_account(char *email, uint8_t *username_hash, uint8_t *password
     char    *request_j    = cJSON_PrintUnformatted(root);
     uint8_t *request_data = ec_malloc(strlen("REQUEST") + strlen(request_j) + 1);
     sprintf((char *)request_data, "REQUEST%s", request_j);
-    char response[1024];
+    char response[MAX_RESPONSE_LEN];
     int  response_len = send_packet(request_data, strlen((char *)request_data), (uint8_t *)response, sizeof(response));
     free(request_data);
     if (response_len <= 0) {
@@ -467,7 +566,7 @@ int remote_update_account(char *current_email, char *token_b64, char *email, uin
     char    *request_j    = cJSON_PrintUnformatted(root);
     uint8_t *request_data = ec_malloc(strlen("REQUEST") + strlen(request_j) + 1);
     sprintf((char *)request_data, "REQUEST%s", request_j);
-    char response[1024];
+    char response[MAX_RESPONSE_LEN];
     int  response_len = send_packet(request_data, strlen((char *)request_data), (uint8_t *)response, sizeof(response));
     free(request_data);
     if (response_len <= 0) {
@@ -524,7 +623,7 @@ int remote_request_code_resend(char *email, int mode, char *old_email, char *tok
     char    *request_j    = cJSON_PrintUnformatted(root);
     uint8_t *request_data = ec_malloc(strlen("REQUEST") + strlen(request_j) + 1);
     sprintf((char *)request_data, "REQUEST%s", request_j);
-    char response[1024];
+    char response[MAX_RESPONSE_LEN];
     int  response_len = send_packet(request_data, strlen((char *)request_data), (uint8_t *)response, sizeof(response));
     free(request_data);
     if (response_len <= 0) {
@@ -556,7 +655,7 @@ int remote_finish_create_account(int verification_code, char *email, time_t *tim
     memcpy(request_data, "DATA", 4);
     memcpy(request_data + strlen("DATA"), (uint32_t *)&verification_code, sizeof(uint32_t));
     memcpy(request_data + 8, email, strlen(email));
-    char response[1024];
+    char response[MAX_RESPONSE_LEN];
     int response_len = send_packet(request_data, strlen("DATA") + sizeof(uint32_t) + strlen(email), (uint8_t *)response,
                                    sizeof(response));
     free(request_data);
@@ -643,7 +742,7 @@ int remote_finish_update_account(int verification_code, char *email, char *old_e
         return -2;
     }
 
-    char response[1024];
+    char response[MAX_RESPONSE_LEN];
     int  response_len = send_packet(request_data, written_data_len, (uint8_t *)response, sizeof(response));
     free(request_data);
 
@@ -679,10 +778,10 @@ int remote_finish_update_account(int verification_code, char *email, char *old_e
     return code_check_res;
 }
 
-int remote_auth(char *email, uint8_t *auth_sk, char **token_out) {
+int remote_auth(char *email, EVP_PKEY *auth_keys, char **token_out) {
 
-    if (!email || !strlen(email) || !auth_sk) {
-        util_log(LOG_ERROR, "Missing email/auth_sk");
+    if (!email || !strlen(email) || !auth_keys || !token_out) {
+        util_log(LOG_ERROR, "Missing email/auth_keys");
         return -1;
     }
 
@@ -693,11 +792,13 @@ int remote_auth(char *email, uint8_t *auth_sk, char **token_out) {
     char *auth_req_str = cJSON_PrintUnformatted(auth_req_j);
     cJSON_Delete(auth_req_j);
 
-    char *auth_req_buf = ec_malloc(strlen("REQUEST") + strlen(auth_req_str));
+    char *auth_req_buf = ec_malloc(strlen("REQUEST") + strlen(auth_req_str) + 1);
+
+    auth_req_buf[strlen("REQUEST") + strlen(auth_req_str)] = 0;
     sprintf(auth_req_buf, "REQUEST%s", auth_req_str);
     free(auth_req_str);
 
-    char auth_req_response[1024];
+    char auth_req_response[MAX_RESPONSE_LEN];
     int  response_len = send_packet((uint8_t *)auth_req_buf, strlen(auth_req_buf), (uint8_t *)auth_req_response,
                                     sizeof(auth_req_response));
     free(auth_req_buf);
@@ -740,14 +841,14 @@ int remote_auth(char *email, uint8_t *auth_sk, char **token_out) {
     }
 
     uint8_t sig[SIGNATURE_LEN];
-    crypto_sign_detached(sig, NULL, challenge, CHALLENGE_LEN, auth_sk);
+    auth_sign_challenge(auth_keys, challenge, sig);
 
     uint8_t *auth_fin_data = ec_malloc(strlen("DATA") + SIGNATURE_LEN + strlen(email));
     memcpy(auth_fin_data, "DATA", 4);
     memcpy(auth_fin_data + strlen("DATA"), sig, SIGNATURE_LEN);
     memcpy(auth_fin_data + 4 + SIGNATURE_LEN, email, strlen(email));
 
-    char auth_fin_response[1024];
+    char auth_fin_response[MAX_RESPONSE_LEN];
     int  fin_response_len = send_packet(auth_fin_data, strlen("DATA") + SIGNATURE_LEN + strlen(email),
                                         (uint8_t *)auth_fin_response, sizeof(auth_fin_response));
     free(auth_fin_data);
@@ -813,7 +914,7 @@ int remote_invalidate_tokens(char *email, char *token_b64) {
     sprintf(req_buf, "REQUEST%s", req_str);
     free(req_str);
 
-    char req_response[1024];
+    char req_response[MAX_RESPONSE_LEN];
     int  response_len = send_packet((uint8_t *)req_buf, strlen(req_buf), (uint8_t *)req_response, sizeof(req_response));
     free(req_buf);
     if (response_len <= 0) {
@@ -852,7 +953,7 @@ int remote_get_account_info(char *email, time_t *last_known_timestamp, uint8_t *
     uint8_t *request_buf = ec_malloc(strlen(request_j) + strlen("REQUEST") + 1);
     snprintf((char *)request_buf, strlen(request_j) + strlen("REQUEST") + 1, "REQUEST%s", request_j);
 
-    char response_buf[1024];
+    char response_buf[MAX_RESPONSE_LEN];
     int  response_len =
         send_packet(request_buf, strlen(request_j) + strlen("REQUEST"), (uint8_t *)response_buf, sizeof(response_buf));
 
@@ -965,7 +1066,7 @@ int remote_import_account(char *email, char *token_b64, time_t *last_known_times
     uint8_t *request_buf = ec_malloc(strlen(request_j) + strlen("REQUEST") + 1);
     snprintf((char *)request_buf, strlen(request_j) + strlen("REQUEST") + 1, "REQUEST%s", request_j);
 
-    char response_buf[1024];
+    char response_buf[MAX_RESPONSE_LEN];
     int  response_len =
         send_packet(request_buf, strlen(request_j) + strlen("REQUEST"), (uint8_t *)response_buf, sizeof(response_buf));
 
@@ -1101,7 +1202,7 @@ int remote_delete_account(char *email, char *token_b64) {
     uint8_t *request_buf = ec_malloc(strlen(request_j) + strlen("REQUEST") + 1);
     snprintf((char *)request_buf, strlen(request_j) + strlen("REQUEST") + 1, "REQUEST%s", request_j);
 
-    char response_buf[1024];
+    char response_buf[MAX_RESPONSE_LEN];
     int  response_len =
         send_packet(request_buf, strlen(request_j) + strlen("REQUEST"), (uint8_t *)response_buf, sizeof(response_buf));
 
@@ -1349,7 +1450,7 @@ int remote_push_vault(char *email, char *token_b64, uint8_t *vault_buf, int vaul
     uint8_t *request_buf = ec_malloc(strlen(request_j) + strlen("REQUEST") + 1);
     snprintf((char *)request_buf, strlen(request_j) + strlen("REQUEST") + 1, "REQUEST%s", request_j);
 
-    char response_buf[1024];
+    char response_buf[MAX_RESPONSE_LEN];
 
     int req_response_len =
         send_packet(request_buf, strlen((char *)request_buf), (uint8_t *)response_buf, sizeof(response_buf));
@@ -1462,118 +1563,35 @@ int remote_push_vault(char *email, char *token_b64, uint8_t *vault_buf, int vaul
     return 0; // response ok, server successfully received and stored new vault
 }
 
-// DEPRECATED
-int remote_sync_account(Account *acc, KeyRing *keys, char *passwd) {
-    if (!try_pwmngr_connect()) {
-        util_log(LOG_ERROR, "Failed to connect to remote server!");
+int auth_job(char *email, EVP_PKEY *auth_keys, int connected) {
+
+    int timeout = 0;
+    int res     = -1;
+
+    if (!connected && !try_pwmngr_connect()) {
+        util_log(LOG_ERROR, "Failed to connect to server!");
         return -1;
     }
 
-    uint8_t *salt         = NULL;
-    uint64_t auth_seed_id = 0;
-    uint8_t *rk           = NULL;
+    while (res < 0 && timeout <= 8 && !token_b64) {
 
-    int64_t tmp = acc->server_last_modified;
-
-    int acc_info_res = remote_get_account_info(acc->email, &tmp, &salt, &auth_seed_id, &rk);
-
-    acc->server_last_modified = tmp;
-
-    if (!acc_info_res) {
-        // TODO: make sure vault is synced (with new salt), then
-        if (token_b64) {
-            free(token_b64);
-            token_b64 = NULL;
+        if (timeout == 0)
+            timeout = 1;
+        else {
+            util_log(LOG_WARN, "AUTH request failed, retrying in %d seconds", timeout);
+            sleep(timeout);
+            timeout *= 2;
         }
-        memcpy(acc->salt, salt, SALT_LEN);
-        acc->auth_seed_id = auth_seed_id;
-        memcpy(acc->recovery_key, rk, RK_LEN);
-        if (load_keys(keys, passwd, acc->salt, acc->auth_seed_id)) {
-            util_log(LOG_ERROR, "Failed to reload keys!");
-            return -2;
-        }
-    } else if (acc_info_res != E_CLIENTUPTODATE) {
-        util_log(LOG_ERROR, "Failed to get remote account info! (call returned %d)", acc_info_res);
+
+        res = remote_auth(email, auth_keys, &token_b64);
+
+        if (res != RESPONSE_OK)
+            util_log(LOG_ERROR, "AUTH request failed with code %d", res);
+    }
+
+    if (!connected)
         pwmngr_disconnect();
-        return -3;
-    } // else: already up to date
-
-    if (!token_b64) { // authentication required
-
-        int auth_res = remote_auth(acc->email, keys->auth_sk, &token_b64);
-        if (auth_res) {
-            util_log(LOG_ERROR, "Failed to authenticate with server! (code %d)", auth_res);
-            pwmngr_disconnect();
-            return -4;
-        }
-
-        if (!save_token()) {
-            util_log(LOG_ERROR, "Failed to save new token!");
-            pwmngr_disconnect();
-            return -5;
-        }
-    }
-
-    time_t   tmstamp          = 0;
-    uint8_t *uname_hash       = NULL;
-    uint8_t *passwd_hash      = NULL;
-    uint8_t *imp_salt         = NULL;
-    uint8_t *auth_pk          = NULL;
-    uint64_t imp_auth_seed_id = 0;
-
-    int import_res = remote_import_account(acc->email, token_b64, &tmstamp, &uname_hash, &passwd_hash, &imp_salt,
-                                           &auth_pk, &imp_auth_seed_id);
-    if (import_res == E_INTERNALERR) {
-        util_log(LOG_WARN, "Server returned E_INTERNALERR; retrying request...");
-        import_res = remote_import_account(acc->email, token_b64, &tmstamp, &uname_hash, &passwd_hash, &imp_salt,
-                                           &auth_pk, &imp_auth_seed_id);
-    }
-
-    if (import_res == E_INVALIDTOKEN || import_res == E_EXPIREDTOKEN) {
-
-        free(token_b64);
-        token_b64    = NULL;
-        int auth_res = remote_auth(acc->email, keys->auth_sk, &token_b64);
-        if (auth_res) {
-            util_log(LOG_ERROR, "Failed to authenticate with server! (code %d)", auth_res);
-            pwmngr_disconnect();
-            return -4;
-        }
-
-        if (!save_token()) {
-            util_log(LOG_ERROR, "Failed to save new token!");
-            pwmngr_disconnect();
-            return -5;
-        }
-
-        import_res = remote_import_account(acc->email, token_b64, &tmstamp, &uname_hash, &passwd_hash, &imp_salt,
-                                           &auth_pk, &imp_auth_seed_id);
-        if (import_res == E_INTERNALERR) {
-            util_log(LOG_WARN, "Server returned E_INTERNALERR; retrying request...");
-            import_res = remote_import_account(acc->email, token_b64, &tmstamp, &uname_hash, &passwd_hash, &imp_salt,
-                                               &auth_pk, &imp_auth_seed_id);
-        }
-    }
-
-    pwmngr_disconnect();
-
-    if (import_res < 0) {
-        util_log(LOG_ERROR, "Failed to import remote account! (call returned %d)", import_res);
-        return -5;
-    }
-
-    if (import_res) { // at this point, all recoverable errors have been handled
-        util_log(LOG_ERROR, "Failed to import remote account! (code %d)", import_res);
-        return -6;
-    }
-
-    // success
-
-    acc->server_last_modified = tmstamp;
-    memcpy(acc->uname_hash, uname_hash, UNAME_HASH_LEN);
-    memcpy(acc->passwd_hash, passwd_hash, PASSWD_HASH_LEN);
-
-    return 0;
+    return res;
 }
 
 void remote_add_job(SyncJob *job) {
@@ -1590,6 +1608,12 @@ void remote_add_job(SyncJob *job) {
         } else if (job->type == FIN_CREATE_ACC_JOB) {
             ret                                  = ec_calloc(1, sizeof(FinCreateAccRet));
             ((FinCreateAccRet *)ret)->retry_args = (FinCreateAccArgs *)job->args;
+        } else if (job->type == UPDATE_ACC_JOB) {
+            ret                               = ec_calloc(1, sizeof(UpdateAccRet));
+            ((UpdateAccRet *)ret)->retry_args = (UpdateAccArgs *)job->args;
+        } else if (job->type == FIN_UPDATE_ACC_JOB) {
+            ret                                  = ec_calloc(1, sizeof(FinUpdateAccRet));
+            ((FinUpdateAccRet *)ret)->retry_args = (FinUpdateAccArgs *)job->args;
         } else if (job->type == REQ_CODE_RESEND_JOB) {
             ret = job->args;
         }
@@ -1606,6 +1630,7 @@ void remote_add_job(SyncJob *job) {
 }
 
 // this thread should not do I/O or excessive globals modification (to reduce locking complexity) (for now)
+// TODO: revisit authentication, specifically error paths on invalid tokens
 void *cloud_thread(void *arg) {
 
     (void)(arg);
@@ -1629,8 +1654,24 @@ void *cloud_thread(void *arg) {
         int timeout = 0;
 
         switch (job.type) {
-        case SYNC_ACCOUNT_JOB:
-            SyncAccArgs *sync_acc_args = (SyncAccArgs *)job.args;
+
+        case AUTH_JOB:
+
+            AuthArgs *auth_args = (AuthArgs *)job.args;
+
+            int auth_res = auth_job(auth_args->email, auth_args->auth_keys, 0);
+
+            if (!auth_res) {
+                jobret(1, "AUTH failed", NULL);
+            } else {
+                jobret(0, "AUTH successful", NULL);
+            }
+
+            break;
+
+        case SYNC_ACCOUNT_INFO_JOB:
+
+            SyncAccInfoArgs *sync_acc_args = (SyncAccInfoArgs *)job.args;
 
             if (!try_pwmngr_connect()) {
                 jobret(-1, "Failed to connect to server", NULL);
@@ -1641,11 +1682,16 @@ void *cloud_thread(void *arg) {
             uint8_t *rk_ret           = NULL;
             uint64_t auth_seed_id_ret = 0;
 
-            int acc_res = -2;
+            int acc_res = -1;
 
-            SyncAccRet *sync_acc_ret = ec_calloc(1, sizeof(SyncAccRet));
+            SyncAccInfoRet *sync_acc_ret = ec_calloc(1, sizeof(SyncAccInfoRet));
 
-            while (acc_res < -1 && timeout <= 8) {
+            sync_acc_ret->email  = sync_acc_args->email;
+            sync_acc_ret->uname  = sync_acc_args->uname;
+            sync_acc_ret->passwd = sync_acc_args->passwd;
+            sync_acc_ret->acc    = sync_acc_args->acc;
+
+            while (acc_res < 0 && timeout <= 8) {
 
                 if (timeout == 0)
                     timeout = 1;
@@ -1659,8 +1705,7 @@ void *cloud_thread(void *arg) {
                                                   &auth_seed_id_ret, &rk_ret);
 
                 if (acc_res == E_CLIENTUPTODATE) {
-                    jobret(1, "Client up-to-date", NULL);
-                    free(sync_acc_ret);
+                    jobret(1, "Client up-to-date", sync_acc_ret);
                     goto break_syncacc;
                 }
 
@@ -1679,6 +1724,74 @@ void *cloud_thread(void *arg) {
             jobret(-2, "Request failed", sync_acc_ret);
 
         break_syncacc:
+            pwmngr_disconnect();
+            timeout = 0;
+            break;
+
+        case FIN_SYNC_ACCOUNT_JOB:
+
+            FinSyncAccArgs *fin_sync_acc_args = (FinSyncAccArgs *)job.args;
+
+            if (!try_pwmngr_connect()) {
+                jobret(-1, "Failed to connect to server", NULL);
+                break;
+            }
+
+            FinSyncAccRet *fin_sync_acc_ret = ec_calloc(1, sizeof(FinSyncAccRet));
+
+            fin_sync_acc_ret->acc = fin_sync_acc_args->acc;
+
+            int fin_sync_acc_res = auth_job(fin_sync_acc_args->email, fin_sync_acc_args->auth_keys, 1);
+            if (fin_sync_acc_res) {
+                fin_sync_acc_ret->tmstmp = fin_sync_acc_res;
+                jobret(E_AUTHFAILED, "AUTH request failed", fin_sync_acc_ret);
+                goto break_finsyncacc;
+            }
+
+            fin_sync_acc_res = -1;
+
+            while (fin_sync_acc_res < 0 && timeout <= 8) {
+
+                if (timeout == 0)
+                    timeout = 1;
+                else {
+                    util_log(LOG_WARN, "IMPORTACCOUNT request failed, retrying in %d seconds", timeout);
+                    sleep(timeout);
+                    timeout *= 2;
+                }
+
+                uint8_t *uname_hash  = NULL;
+                uint8_t *passwd_hash = NULL;
+                uint8_t *salt        = NULL;
+                uint8_t *auth_pk     = NULL; // used to verify server has correct key
+                uint64_t auth_seed_id;
+
+                fin_sync_acc_res =
+                    remote_import_account(fin_sync_acc_args->email, token_b64, &fin_sync_acc_args->tmstmp, &uname_hash,
+                                          &passwd_hash, &salt, &auth_pk, &auth_seed_id);
+
+                if (fin_sync_acc_res == E_CLIENTUPTODATE) {
+                    jobret(1, "Client up-to-date", NULL);
+                    free(fin_sync_acc_ret);
+                    goto break_finsyncacc;
+                }
+
+                if (!fin_sync_acc_res) {
+                    fin_sync_acc_ret->tmstmp      = fin_sync_acc_args->tmstmp;
+                    fin_sync_acc_ret->uname_hash  = uname_hash;
+                    fin_sync_acc_ret->passwd_hash = passwd_hash;
+                    fin_sync_acc_ret->salt        = salt;
+                    fin_sync_acc_ret->auth_pk     = auth_pk;
+
+                    jobret(0, "Request ok", fin_sync_acc_ret);
+                    goto break_finsyncacc;
+                }
+            }
+
+            fin_sync_acc_ret->tmstmp = fin_sync_acc_res;
+            jobret(-2, "Request failed", fin_sync_acc_ret);
+
+        break_finsyncacc:
             pwmngr_disconnect();
             timeout = 0;
             break;
@@ -1818,7 +1931,14 @@ void *cloud_thread(void *arg) {
                 break;
             }
 
-            int update_acc_res = -1;
+            int update_acc_res = auth_job(update_acc_args->email, update_acc_args->auth_keys, 1);
+            if (!update_acc_res) {
+                update_acc_ret->last_modified = update_acc_res;
+                jobret(E_AUTHFAILED, "AUTH request failed", update_acc_ret);
+                goto break_updateacc;
+            }
+
+            update_acc_res = -1;
 
             while (update_acc_res < 0 && timeout <= 8) {
 
@@ -1830,11 +1950,10 @@ void *cloud_thread(void *arg) {
                     timeout *= 2;
                 }
 
-                update_acc_res = remote_update_account(update_acc_args->old_email, update_acc_args->token_b64,
-                                                       update_acc_args->email, update_acc_args->username_hash,
-                                                       update_acc_args->password_hash, update_acc_args->auth_pk,
-                                                       update_acc_args->rk, update_acc_args->salt,
-                                                       update_acc_args->auth_seed_id, &update_acc_ret->last_modified);
+                update_acc_res = remote_update_account(
+                    update_acc_args->old_email, token_b64, update_acc_args->email, update_acc_args->username_hash,
+                    update_acc_args->password_hash, update_acc_args->auth_pk, update_acc_args->rk,
+                    update_acc_args->salt, update_acc_args->auth_seed_id, &update_acc_ret->last_modified);
 
                 if (update_acc_res == DATA_WAIT) {
                     jobret(1, "Verification code sent", update_acc_args); // send args for resend job's retry args
@@ -1891,7 +2010,14 @@ void *cloud_thread(void *arg) {
                 break;
             }
 
-            int fin_uacc_res = -1;
+            int fin_uacc_res = auth_job(fin_uacc_args->email, fin_uacc_args->auth_keys, 1);
+            if (!fin_uacc_res) {
+                fin_uacc_ret->last_modified = fin_uacc_res;
+                jobret(E_AUTHFAILED, "AUTH request failed", fin_uacc_ret);
+                goto break_fin_uacc;
+            }
+
+            fin_uacc_res = -1;
 
             while (fin_uacc_res < 0 && timeout <= 8) {
 
@@ -1905,7 +2031,7 @@ void *cloud_thread(void *arg) {
 
                 fin_uacc_res =
                     remote_finish_update_account(fin_uacc_args->code, fin_uacc_args->email, fin_uacc_args->old_email,
-                                                 fin_uacc_args->token_b64, &fin_uacc_ret->last_modified);
+                                                 token_b64, &fin_uacc_ret->last_modified);
 
                 if (fin_uacc_res == RESPONSE_OK) {
                     free(fin_uacc_args);
@@ -1968,7 +2094,13 @@ void *cloud_thread(void *arg) {
                 break;
             }
 
-            int delacc_res = -1;
+            int delacc_res = auth_job(delacc_args->email, delacc_args->auth_keys, 1);
+            if (!delacc_res) {
+                jobret(E_AUTHFAILED, "AUTH request failed", NULL);
+                goto break_delacc;
+            }
+
+            delacc_res = -1;
 
             while (delacc_res < 0 && timeout <= 8) {
 
@@ -1980,7 +2112,7 @@ void *cloud_thread(void *arg) {
                     timeout *= 2;
                 }
 
-                delacc_res = remote_delete_account(delacc_args->email, delacc_args->token_b64);
+                delacc_res = remote_delete_account(delacc_args->email, token_b64);
 
                 if (delacc_res == RESPONSE_OK) {
                     free(delacc_args);
@@ -2013,8 +2145,6 @@ void *cloud_thread(void *arg) {
 
             ResendCodeArgs *rscode_args = (ResendCodeArgs *)job.args;
 
-            int rscode_res = -1;
-
             if (rscode_args->mode > 1) {
                 jobret(-2, "Invalid resend mode!", NULL);
                 free(rscode_args);
@@ -2024,6 +2154,17 @@ void *cloud_thread(void *arg) {
             if (!try_pwmngr_connect()) {
                 jobret(-1, "Failed to connect to server", rscode_args);
                 break;
+            }
+
+            int rscode_res = -1;
+
+            if (rscode_args->mode == UPDATEACC_RESEND) {
+                rscode_res = auth_job(rscode_args->email, rscode_args->auth_keys, 1);
+                if (!rscode_res) {
+                    jobret(E_AUTHFAILED, "AUTH request failed", NULL);
+                    goto break_rscode;
+                }
+                rscode_res = -1;
             }
 
             while (rscode_res < 0 && timeout <= 8) {
@@ -2040,7 +2181,7 @@ void *cloud_thread(void *arg) {
                     rscode_res = remote_request_code_resend(rscode_args->email, CREATEACC_RESEND, NULL, NULL);
                 else
                     rscode_res = remote_request_code_resend(rscode_args->email, UPDATEACC_RESEND,
-                                                            rscode_args->old_email, rscode_args->token_b64);
+                                                            rscode_args->old_email, token_b64);
 
                 if (rscode_res == 0) {
                     free(rscode_args);
@@ -2081,9 +2222,9 @@ void *cloud_thread(void *arg) {
                         UpdateAccArgs *retry_req_args = (UpdateAccArgs *)rscode_args->retry_args;
 
                         resend_req_res = remote_update_account(
-                            retry_req_args->old_email, retry_req_args->token_b64, retry_req_args->email,
-                            retry_req_args->username_hash, retry_req_args->password_hash, retry_req_args->auth_pk,
-                            retry_req_args->rk, retry_req_args->salt, retry_req_args->auth_seed_id, &resend_req_tmstmp);
+                            retry_req_args->old_email, token_b64, retry_req_args->email, retry_req_args->username_hash,
+                            retry_req_args->password_hash, retry_req_args->auth_pk, retry_req_args->rk,
+                            retry_req_args->salt, retry_req_args->auth_seed_id, &resend_req_tmstmp);
                     }
 
                     if (resend_req_res == DATA_WAIT) {
@@ -2091,9 +2232,6 @@ void *cloud_thread(void *arg) {
                         goto break_rscode;
                     }
                 }
-
-                if (token_b64)
-                    free(token_b64);
 
                 util_log(LOG_ERROR, "Server returned code %d while retrying %s request!", resend_req_res,
                          rscode_args->mode == CREATEACC_RESEND ? "CREATEACC" : "UPDATEACC");

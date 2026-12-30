@@ -7,7 +7,9 @@
 #include <time.h>
 
 typedef enum JobType {
-    SYNC_ACCOUNT_JOB,
+    AUTH_JOB,
+    SYNC_ACCOUNT_INFO_JOB,
+    FIN_SYNC_ACCOUNT_JOB,
     CREATE_ACC_JOB,
     FIN_CREATE_ACC_JOB,
     UPDATE_ACC_JOB,
@@ -18,6 +20,7 @@ typedef enum JobType {
 } JobType;
 
 #define E_JOBQUEUEFULL -100
+#define E_AUTHFAILED -20
 
 typedef void(sync_job_completion_cb)(const int, const char *, void *);
 
@@ -43,17 +46,53 @@ typedef struct SyncJob {
     sync_job_completion_cb *on_completion;
 } SyncJob;
 
-typedef struct SyncAccArgs {
+typedef struct AuthArgs {
+    char     *email;
+    EVP_PKEY *auth_keys;
+} AuthArgs;
+
+typedef struct SyncAccInfoArgs {
     char  *email;
     time_t tmstmp;
-} SyncAccArgs;
 
-typedef struct SyncAccRet {
+    // for later use; not touched by jobs
+    char    *uname;
+    char    *passwd;
+    Account *acc;
+} SyncAccInfoArgs;
+
+typedef struct SyncAccInfoRet {
     uint8_t *salt;
     uint8_t *rk;
     uint64_t auth_seed_id;
     time_t   tmstmp;
-} SyncAccRet;
+
+    // passthru
+    char    *email;
+    char    *uname;
+    char    *passwd;
+    Account *acc;
+} SyncAccInfoRet;
+
+typedef struct FinSyncAccArgs {
+    char     *email;
+    EVP_PKEY *auth_keys;
+    time_t    tmstmp;
+
+    // passthru
+    Account *acc;
+} FinSyncAccArgs;
+
+typedef struct FinSyncAccRet {
+    time_t   tmstmp;
+    uint8_t *uname_hash;
+    uint8_t *passwd_hash;
+    uint8_t *salt;
+    uint8_t *auth_pk;
+
+    // passthru
+    Account *acc;
+} FinSyncAccRet;
 
 typedef struct CreateAccArgs {
     char    *email;
@@ -83,8 +122,8 @@ typedef struct FinCreateAccRet {
 } FinCreateAccRet;
 
 typedef struct UpdateAccArgs {
-    char *old_email;
-    char *token_b64;
+    char     *old_email;
+    EVP_PKEY *auth_keys;
 
     // new fields (NULL if unchanged)
     // NOTE: auth_pk & auth_seed_id MUST be changed on every account update
@@ -103,10 +142,10 @@ typedef struct UpdateAccRet {
 } UpdateAccRet;
 
 typedef struct FinUpdateAccArgs {
-    char *old_email;
-    char *token_b64;
-    char *email;
-    int   code;
+    char     *old_email;
+    EVP_PKEY *auth_keys;
+    char     *email;
+    int       code;
 } FinUpdateAccArgs;
 
 typedef struct FinUpdateAccRet {
@@ -115,16 +154,16 @@ typedef struct FinUpdateAccRet {
 } FinUpdateAccRet;
 
 typedef struct DeleteAccArgs {
-    char *email;
-    char *token_b64;
+    char     *email;
+    EVP_PKEY *auth_keys;
 } DeleteAccArgs;
 
 typedef struct ResendCodeArgs {
-    char *email;
-    int   mode;
-    char *old_email;  // NULL for CREATEACC
-    char *token_b64;  // -
-    void *retry_args; // CreateAccArgs or UpdateAccArgs
+    char     *email;
+    int       mode;
+    char     *old_email;  // NULL for CREATEACC
+    EVP_PKEY *auth_keys;  // -
+    void     *retry_args; // CreateAccArgs or UpdateAccArgs
 } ResendCodeArgs;
 
 // 'mode' argument to remote_request_code_resend
@@ -148,7 +187,7 @@ int remote_request_code_resend(char *email, int mode, char *old_email, char *tok
 int remote_finish_create_account(int verification_code, char *email, time_t *timestamp, char **token_out);
 int remote_finish_update_account(int verification_code, char *email, char *old_email, char *token_b64,
                                  time_t *timestamp);
-int remote_auth(char *email, uint8_t *auth_sk, char **token_out);
+int remote_auth(char *email, EVP_PKEY *auth_keys, char **token_out);
 int remote_invalidate_tokens(char *email, char *token_b64);
 int remote_get_account_info(char *email, time_t *last_known_timestamp, uint8_t **salt, uint64_t *auth_seed_id,
                             uint8_t **rk);

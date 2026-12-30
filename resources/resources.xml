@@ -42,6 +42,7 @@
     <file alias="vericode_dialog.ui">generated/dialogs/vericode_dialog.ui</file>
     <file alias="selectserver_dialog.ui">generated/dialogs/selectserver_dialog.ui</file>
     <file alias="serveredit_box.ui">generated/dialogs/serveredit_box.ui</file>
+    <file alias="relogin_dialog.ui">generated/dialogs/relogin_dialog.ui</file>
     <file alias="main_menu.ui">ui/main_menu.ui</file>
     <file alias="style.css">css/style.css</file>
     <file alias="logo.png">icons/hicolor/128x128/apps/logo.png</file>

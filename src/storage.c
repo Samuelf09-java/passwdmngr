@@ -5,6 +5,7 @@
 #include "main.h"
 #include "remote.h"
 #include "storage.h"
+#include "ui/login_window.h"
 #include "util.h"
 #include <sodium.h>
 #include <stdio.h>
@@ -19,7 +20,7 @@ PasswdEntry *entries  = NULL;
 ServerEntry *server_entries = NULL;
 int          num_servers    = 0;
 
-KeyRing keys = {{0}, {0}, {0}, 0};
+KeyRing keys = {{0}, 0, 0};
 
 char *username    = NULL;
 int   num_entries = 0;
@@ -737,10 +738,15 @@ bool create_new_account(char *email, char *uname, char *passwd, bool cloud_sync,
     cacc_args->email         = email;
     cacc_args->username_hash = new_uname_hash;
     cacc_args->password_hash = new_passwd_hash;
-    cacc_args->auth_pk       = keys.auth_pk;
     cacc_args->rk            = accounts[num_accounts - 1].recovery_key;
     cacc_args->salt          = accounts[num_accounts - 1].salt;
     cacc_args->auth_seed_id  = accounts[num_accounts - 1].auth_seed_id;
+
+    if (!auth_get_public_key(keys.auth_keys, &cacc_args->auth_pk)) {
+        util_log(LOG_ERROR, "Failed to retrieve auth_pk from keys struct!");
+        free(cacc_args);
+        return false;
+    }
 
     SyncJob cacc_job = {.type = CREATE_ACC_JOB, .args = cacc_args, .on_completion = on_remote_completion};
     remote_add_job(&cacc_job);
@@ -999,78 +1005,79 @@ int storage_cancel_cacc() {
 
 bool storage_delete_account(char *uname) {
 
-#ifndef NO_CLOUD
+    // DEPRECATED
+    // #ifndef NO_CLOUD
 
-    if (!try_pwmngr_connect()) {
-        util_log(LOG_ERROR, "Failed to connect to remote server!");
-        return false;
-    }
+    //     if (!try_pwmngr_connect()) {
+    //         util_log(LOG_ERROR, "Failed to connect to remote server!");
+    //         return false;
+    //     }
 
-    Account *acc          = get_account(uname);
-    uint8_t *salt         = NULL;
-    uint64_t auth_seed_id = 0;
+    //     Account *acc          = get_account(uname);
+    //     uint8_t *salt         = NULL;
+    //     uint64_t auth_seed_id = 0;
 
-    int64_t tmp = acc->server_last_modified;
+    //     int64_t tmp = acc->server_last_modified;
 
-    int acc_info_res = remote_get_account_info(acc->email, &tmp, &salt, &auth_seed_id, NULL);
+    //     int acc_info_res = remote_get_account_info(acc->email, &tmp, &salt, &auth_seed_id, NULL);
 
-    acc->server_last_modified = tmp;
+    //     acc->server_last_modified = tmp;
 
-    if (!acc_info_res) {
-        // make sure vault is synced (with new salt), then
-        // memcpy(acc->salt, salt, SALT_LEN);
-        // acc->auth_seed_id = auth_seed_id;
-        // key change required
-        return false; // TODO:
-    } else if (acc_info_res != E_CLIENTUPTODATE) {
-        util_log(LOG_ERROR, "Failed to get remote account info! (call returned %d)", acc_info_res);
-        pwmngr_disconnect();
-        return false;
-    } // else: already up to date
+    //     if (!acc_info_res) {
+    //         // make sure vault is synced (with new salt), then
+    //         // memcpy(acc->salt, salt, SALT_LEN);
+    //         // acc->auth_seed_id = auth_seed_id;
+    //         // key change required
+    //         return false; // TODO:
+    //     } else if (acc_info_res != E_CLIENTUPTODATE) {
+    //         util_log(LOG_ERROR, "Failed to get remote account info! (call returned %d)", acc_info_res);
+    //         pwmngr_disconnect();
+    //         return false;
+    //     } // else: already up to date
 
-    int res = remote_delete_account(acc->email, token_b64);
-    if (res == E_INTERNALERR) {
-        util_log(LOG_WARN, "Server returned E_INTERNALERR; retrying request...");
-        res = remote_delete_account(acc->email, token_b64);
-    }
+    //     int res = remote_delete_account(acc->email, token_b64);
+    //     if (res == E_INTERNALERR) {
+    //         util_log(LOG_WARN, "Server returned E_INTERNALERR; retrying request...");
+    //         res = remote_delete_account(acc->email, token_b64);
+    //     }
 
-    if (res == E_INVALIDTOKEN || res == E_EXPIREDTOKEN) {
+    //     if (res == E_INVALIDTOKEN || res == E_EXPIREDTOKEN) {
 
-        free(token_b64);
-        token_b64    = NULL;
-        int auth_res = remote_auth(acc->email, keys.auth_sk, &token_b64);
-        if (auth_res) {
-            util_log(LOG_ERROR, "Failed to authenticate with server! (code %d)", auth_res);
-            pwmngr_disconnect();
-            return false;
-        }
+    //         free(token_b64);
+    //         token_b64    = NULL;
+    //         int auth_res = remote_auth(acc->email, keys.auth_sk, &token_b64);
+    //         if (auth_res) {
+    //             util_log(LOG_ERROR, "Failed to authenticate with server! (code %d)", auth_res);
+    //             pwmngr_disconnect();
+    //             return false;
+    //         }
 
-        if (!save_token()) {
-            util_log(LOG_ERROR, "Failed to save new token!");
-            pwmngr_disconnect();
-            return false;
-        }
+    //         if (!save_token()) {
+    //             util_log(LOG_ERROR, "Failed to save new token!");
+    //             pwmngr_disconnect();
+    //             return false;
+    //         }
 
-        res = remote_delete_account(acc->email, token_b64);
-        if (res == E_INTERNALERR) {
-            util_log(LOG_WARN, "Server returned E_INTERNALERR; retrying request...");
-            res = remote_delete_account(acc->email, token_b64);
-        }
-    }
+    //         res = remote_delete_account(acc->email, token_b64);
+    //         if (res == E_INTERNALERR) {
+    //             util_log(LOG_WARN, "Server returned E_INTERNALERR; retrying request...");
+    //             res = remote_delete_account(acc->email, token_b64);
+    //         }
+    //     }
 
-    pwmngr_disconnect();
+    //     pwmngr_disconnect();
 
-    if (res < 0) {
-        util_log(LOG_ERROR, "Failed to delete remote account! (call returned %d)", res);
-        return false;
-    }
+    //     if (res < 0) {
+    //         util_log(LOG_ERROR, "Failed to delete remote account! (call returned %d)", res);
+    //         return false;
+    //     }
 
-    if (res) { // at this point, all recoverable errors have been handled
-        util_log(LOG_ERROR, "Failed to delete remote account! (code %d)", res);
-        return false;
-    }
+    //     if (res) { // at this point, all recoverable errors have been handled
+    //         util_log(LOG_ERROR, "Failed to delete remote account! (code %d)", res);
+    //         return false;
+    //     }
 
-#endif
+    // #endif
 
     // delete data
     if (!delete_user_data(uname)) {
@@ -1147,147 +1154,278 @@ bool storage_change_passwd(char *uname, char *new_pass) {
     return false;
 }
 
-#ifndef NO_CLOUD
+static void on_fin_sync_account_complete(const int ret_val, const char *msg, void *args) {
 
-bool load_token(char *passwd) {
+    X(msg);
 
-    if (!username) {
-        util_log(LOG_ERROR, "Username not set!");
-        return false;
-    }
+    switch (ret_val) {
 
-    if (token_b64) {
-        free(token_b64);
-        token_b64 = NULL;
-    }
+    case E_JOBQUEUEFULL:
 
-    Account *acc = get_account(username);
-    if (!acc) {
-        util_log(LOG_ERROR, "Failed to fetch account from username!");
-        return false;
-    }
+        g_idle_add(show_warning, "Job queue full! Please try again");
+        break;
 
-    uint8_t *salt         = NULL;
-    uint64_t auth_seed_id = 0;
+    case E_AUTHFAILED:
 
-    if (!try_pwmngr_connect()) {
-        util_log(LOG_ERROR, "Failed to connect to remote server!");
-        return false;
-    }
+        g_idle_add(show_warning, "Failed to authenticate with server!");
+        break;
 
-    int64_t tmp = acc->server_last_modified;
+    case -1:
 
-    int acc_info_res = remote_get_account_info(acc->email, &tmp, &salt, &auth_seed_id, NULL);
+        g_idle_add(show_warning, "Failed to connect to server!");
+        break;
 
-    acc->server_last_modified = tmp;
+    case 0: // ok
 
-    if (!acc_info_res) {
-        // TODO: make sure vault is synced (with new salt), then
-        memcpy(acc->salt, salt, SALT_LEN);
-        acc->auth_seed_id = auth_seed_id;
-    } else if (acc_info_res != E_CLIENTUPTODATE) {
-        util_log(LOG_ERROR, "Failed to get remote account info! (call returned %d)", acc_info_res);
-        pwmngr_disconnect();
-        return false;
-    } // else: already up to date
+        FinSyncAccRet *fin_ret = (FinSyncAccRet *)args;
 
-    if (!acc_info_res) {
-        // TODO: make sure vault is synced (with new salt), then
-        if (token_b64) {
-            free(token_b64);
-            token_b64 = NULL;
+        if (memcmp(fin_ret->acc->salt, fin_ret->salt, SALT_LEN)) {
+            // error; should have already been synced by first request
+            // FIXME: possible race condition in this whole setup between the two requests
+
+            g_idle_add(show_warning, "Server returned different salt value from the first response!");
+            break;
         }
-        memcpy(acc->salt, salt, SALT_LEN);
-        acc->auth_seed_id = auth_seed_id;
-        if (load_keys(&keys, passwd, acc->salt, acc->auth_seed_id)) {
-            util_log(LOG_ERROR, "Failed to reload keys!");
-            return false;
+
+        uint8_t *curr_pk = NULL;
+        if (!auth_get_public_key(keys.auth_keys, &curr_pk) || !curr_pk) {
+            g_idle_add(show_warning, "Failed to get public authentication key from keyring!");
+            break;
         }
-    } else if (acc_info_res != E_CLIENTUPTODATE) {
-        util_log(LOG_ERROR, "Failed to get remote account info! (call returned %d)", acc_info_res);
-        pwmngr_disconnect();
-        return false;
-    } // else: already up to date
 
-    int auth_res = remote_auth(acc->email, keys.auth_sk, &token_b64);
-    if (auth_res) {
-        util_log(LOG_ERROR, "Failed to authenticate with server! (code %d)", auth_res);
-        pwmngr_disconnect();
-        return -4;
+        if (memcmp(fin_ret->auth_pk, curr_pk, AUTH_PK_LEN)) {
+            free(curr_pk);
+            g_idle_add(
+                show_warning,
+                "Server returned inconsistent public authentication key! (key differs from locally derived value)");
+            break;
+        }
+        free(curr_pk);
+
+        fin_ret->acc->server_last_modified = fin_ret->tmstmp;
+
+        uint8_t old_uname_hash[UNAME_HASH_LEN]   = {0};
+        uint8_t old_passwd_hash[PASSWD_HASH_LEN] = {0};
+        memcpy(old_uname_hash, fin_ret->acc->uname_hash, UNAME_HASH_LEN);
+        memcpy(old_passwd_hash, fin_ret->acc->passwd_hash, PASSWD_HASH_LEN);
+
+        memcpy(fin_ret->acc->uname_hash, fin_ret->uname_hash, UNAME_HASH_LEN);
+        memcpy(fin_ret->acc->passwd_hash, fin_ret->passwd_hash, PASSWD_HASH_LEN);
+
+        if (!save_accounts()) {
+            g_idle_add(show_warning, "Failed to save accounts to disk!");
+            break;
+        }
+
+        if (memcmp(fin_ret->uname_hash, old_uname_hash, UNAME_HASH_LEN) ||
+            memcmp(fin_ret->passwd_hash, old_passwd_hash, PASSWD_HASH_LEN)) {
+            g_idle_add(login_reverify_passwd, NULL);
+        } else
+            g_idle_add(open_mainwin, NULL);
+
+        break;
+
+    case 1: // E_CLIENTUPTODATE; bug
+
+        g_idle_add(show_warning, "Server reports client is up-to-date, but the first request showed it was not!");
+        break;
+
+    case -2: // failed
+
+        g_idle_add(show_warning, "Request failed (unhandled error)");
+        break;
+
+    default:
+
+        g_idle_add(show_warning, "Invalid return value passed to fin_syncacc callback");
+        break;
     }
-
-    if (!save_token()) {
-        util_log(LOG_ERROR, "Failed to save new token!");
-        pwmngr_disconnect();
-        return -5;
-    }
-
-    pwmngr_disconnect();
-
-    return true;
 }
 
-#endif
+static void on_sync_account_info_complete(const int ret_val, const char *msg, void *args) {
 
-// wipes passwd on success
-bool storage_load_keys(const char *uname, char *passwd) {
+    X(msg);
+
+    switch (ret_val) {
+
+    case E_JOBQUEUEFULL: // job queue full
+
+        g_idle_add(show_warning, "Job queue full! Please try again");
+        break;
+
+    case -1:
+
+        g_idle_add(show_warning, "Failed to connect to server!");
+        break;
+
+    case 0: // ok; sync needed
+
+        SyncAccInfoRet *ret_args = (SyncAccInfoRet *)args;
+
+        ret_args->acc->auth_seed_id = ret_args->auth_seed_id;
+        memcpy(ret_args->acc->recovery_key, ret_args->rk, RK_LEN);
+        memcpy(ret_args->acc->salt, ret_args->salt, SALT_LEN);
+
+        if (!save_accounts()) {
+            g_idle_add(show_warning, "Failed to save accounts to disk!");
+            break;
+        }
+
+        sodium_memzero(&keys, sizeof(keys));
+        if (load_keys(&keys, ret_args->passwd, ret_args->acc->salt, ret_args->acc->auth_seed_id)) {
+            g_idle_add(show_warning, "Failed to load keys!");
+            break;
+        }
+        keys.set = 1;
+        sodium_memzero(ret_args->passwd, strlen(ret_args->passwd));
+
+        if (!storage_read_user_vault()) {
+            g_idle_add(show_warning, "Failed to load user vault!");
+            break;
+        }
+
+        curr_prefs = get_user_prefs(ret_args->uname);
+        if (!curr_prefs) {
+            util_log(LOG_FATAL, "Failed to load user preferences!");
+            break;
+        }
+
+        FinSyncAccArgs *fin_sync_acc_args = ec_calloc(1, sizeof(FinSyncAccArgs));
+        fin_sync_acc_args->acc            = ret_args->acc;
+        fin_sync_acc_args->email          = ret_args->email;
+        fin_sync_acc_args->auth_keys      = keys.auth_keys;
+
+        SyncJob fin_sync_acc_job = {
+            .type = FIN_SYNC_ACCOUNT_JOB, .args = fin_sync_acc_args, .on_completion = on_fin_sync_account_complete};
+
+        remote_add_job(&fin_sync_acc_job);
+
+        break;
+
+    case 1: // ok; up-to-date
+
+        sodium_memzero(&keys, sizeof(keys));
+        if (load_keys(&keys, ((SyncAccInfoRet *)args)->passwd, ((SyncAccInfoRet *)args)->acc->salt,
+                      ((SyncAccInfoRet *)args)->acc->auth_seed_id)) {
+            util_log(LOG_ERROR, "Failed to load keys!");
+            break;
+        }
+        keys.set = 1;
+        sodium_memzero(((SyncAccInfoRet *)args)->passwd, strlen(((SyncAccInfoRet *)args)->passwd));
+
+        if (!storage_read_user_vault()) {
+            util_log(LOG_ERROR, "Failed to load user vault!");
+            break;
+        }
+
+        curr_prefs = get_user_prefs(((SyncAccInfoRet *)args)->uname);
+        if (!curr_prefs) {
+            util_log(LOG_FATAL, "Failed to load user preferences!");
+            break;
+        }
+
+        g_idle_add(open_mainwin, NULL);
+
+        break;
+
+    case -2:
+
+        g_idle_add(show_warning, "Account sync request failed!");
+        break;
+
+    default:
+
+        g_idle_add(show_warning, "Unknown return value passed to syncacc callback!");
+        break;
+    }
+}
+
+// syncs the user's account with the server on login; loads keys
+int storage_login(char *uname, char *passwd) {
 
     if (keys.set) {
-        util_log(LOG_WARN, "storage_load_keys called while keys are already set!");
-        return false;
+        util_log(LOG_WARN, "storage_login called while keys are already set!");
+        return -1;
     }
 
     Account *acc = get_account(uname);
     if (!acc) {
         util_log(LOG_ERROR, "Failed to fetch account from username!");
-        return false;
+        return -2;
     }
 
 #ifndef NO_CLOUD
 
-    if (remote_sync_account(acc, &keys, passwd)) {
-        util_log(LOG_ERROR, "Failed to sync account with server!");
-        return false;
+    uint8_t null_tok[60] = {0};
+
+    if (memcmp(acc->e_token, null_tok, E_TOKEN_LEN)) {
+
+        // temporarily load keys (to decrypt token)
+        sodium_memzero(&keys, sizeof(keys));
+        if (load_keys(&keys, passwd, acc->salt, acc->auth_seed_id)) {
+            util_log(LOG_ERROR, "Failed to load keys!");
+            return -3;
+        }
+        keys.set = 1;
+
+        uint8_t token[TOKEN_LEN];
+
+        int token_len = aes_gcm_decrypt(acc->e_token + NONCE_LEN + TAG_LEN, TOKEN_LEN, keys.vault_key, acc->e_token,
+                                        NONCE_LEN, acc->e_token + NONCE_LEN, token);
+
+        sodium_memzero(&keys, sizeof(keys));
+
+        if (token_len != TOKEN_LEN) {
+            util_log(LOG_ERROR, "Failed to decrypt stored token!");
+            return -4;
+        }
+
+        if (token_b64)
+            free(token_b64);
+
+        token_b64 = b64_encode(token, TOKEN_LEN);
     }
 
-#endif
+    SyncAccInfoArgs *sync_info_args = ec_calloc(1, sizeof(SyncAccInfoArgs));
+    sync_info_args->email           = acc->email;
+    sync_info_args->tmstmp          = acc->server_last_modified;
+    sync_info_args->uname           = uname;
+    sync_info_args->passwd          = passwd; // wiped later
+    sync_info_args->acc             = acc;
 
+    SyncJob sync_acc_job = {
+        .type = SYNC_ACCOUNT_INFO_JOB, .args = sync_info_args, .on_completion = on_sync_account_info_complete};
+
+    remote_add_job(&sync_acc_job);
+
+    return 0;
+
+#else
     sodium_memzero(&keys, sizeof(keys));
     if (load_keys(&keys, passwd, acc->salt, acc->auth_seed_id)) {
         util_log(LOG_ERROR, "Failed to load keys!");
-        return false;
+        return -5;
     }
     keys.set = 1;
     sodium_memzero(passwd, strlen(passwd));
 
-    return storage_write_user_vault();
-}
-
-void wipe_keys() {
-    sodium_memzero(&keys, sizeof(keys));
-}
-
-bool storage_login(char *uname, char *passwd) {
-
-#ifndef NO_CLOUD
-    if (!load_token(passwd)) {
-        util_log(LOG_FATAL, "Failed to load token from stored file or get a new one from server!");
-        return false;
-    }
-#endif
-
-    if (!storage_load_keys(uname, passwd)) { // also updates account info
-        util_log(LOG_FATAL, "Failed to load user keys!");
-        return false;
+    if (!storage_read_user_vault()) {
+        util_log(LOG_ERROR, "Failed to load user vault!");
+        return -6;
     }
 
     curr_prefs = get_user_prefs(uname);
     if (!curr_prefs) {
         util_log(LOG_FATAL, "Failed to load user preferences!");
-        return false;
+        return -7;
     }
 
-    return true;
+    return !storage_write_user_vault(); // reencrypt vault with new keys/salt if necessary
+#endif
+}
+
+void wipe_keys() {
+    sodium_memzero(&keys, sizeof(keys));
 }
 
 uint8_t *get_user_salt() {

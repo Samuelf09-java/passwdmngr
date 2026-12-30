@@ -37,6 +37,14 @@ typedef struct EditData {
     ServerEntryUI    *entry;
 } EditData;
 
+typedef struct RelogDialogData {
+    GtkWidget *dialog;
+    GtkWidget *uname_entry;
+    GtkWidget *passwd_entry;
+    GtkWidget *cancel_btn;
+    GtkWidget *login_btn;
+} RelogDialogData;
+
 static void on_servers_clicked(GtkButton *button, LoginWindow *self);
 
 static void box_remove_children(GtkBox *box) {
@@ -46,6 +54,103 @@ static void box_remove_children(GtkBox *box) {
         gtk_box_remove(box, child);
         child = next;
     }
+}
+
+gboolean open_mainwin(gpointer data) {
+
+    X(data);
+
+    MainWindow *mainwin = g_object_new(MAIN_WINDOW_TYPE, NULL);
+    register_actions(mainwin);
+    gtk_window_set_child(GTK_WINDOW(root_window), GTK_WIDGET(mainwin));
+
+    return G_SOURCE_REMOVE;
+}
+
+gboolean show_warning(gpointer data) {
+
+    util_nonfatal_d((const char *)data);
+
+    return G_SOURCE_REMOVE;
+}
+
+static void on_login_relog_clicked(GtkButton *button, gpointer data) {
+
+    X(button);
+
+    RelogDialogData *rdata = (RelogDialogData *)data;
+
+    const char *uname  = gtk_editable_get_text(GTK_EDITABLE(rdata->uname_entry));
+    const char *passwd = gtk_editable_get_text(GTK_EDITABLE(rdata->passwd_entry));
+
+    if (!strlen(uname) || !strlen(passwd)) {
+        util_nonfatal_d("Missing username/password!");
+        if (strlen(passwd))
+            sodium_memzero((char *)passwd, strlen(passwd));
+        return;
+    }
+
+    if (verify_account(uname, passwd)) {
+
+        sodium_memzero((char *)passwd, strlen(passwd));
+
+        // read/write to reencrypt with new password (assuming it was changed)
+        if (!storage_read_user_vault()) {
+            util_fatal_d("Failed to read user vault!");
+            return;
+        }
+
+        free(username); // set to old username
+        username = strdup(uname);
+
+        if (!storage_write_user_vault()) {
+            util_fatal_d("Failed to write user vault to disk!");
+            return;
+        }
+
+        open_mainwin(NULL);
+    } else
+        util_nonfatal_d("Invalid username/password!");
+
+    gtk_window_destroy(GTK_WINDOW(rdata->dialog));
+}
+
+static void on_cancel_relog_clicked(GtkButton *button, gpointer data) {
+
+    X(button);
+
+    util_log(LOG_INFO, "Canceling relog operation; old credentials will no longer work");
+    gtk_window_destroy(GTK_WINDOW(((RelogDialogData *)data)->dialog));
+    g_free(data);
+}
+
+gboolean login_reverify_passwd(gpointer data) {
+
+    X(data);
+
+    GtkBuilder *builder = gtk_builder_new_from_resource("/com/samuelf09/passwdmngr/relogin_dialog.ui");
+
+    GtkWidget *dialog       = GTK_WIDGET(gtk_builder_get_object(builder, "dialog"));
+    GtkWidget *uname_entry  = GTK_WIDGET(gtk_builder_get_object(builder, "uname_entry"));
+    GtkWidget *passwd_entry = GTK_WIDGET(gtk_builder_get_object(builder, "passwd_entry"));
+    GtkWidget *cancel_btn   = GTK_WIDGET(gtk_builder_get_object(builder, "cancel_btn"));
+    GtkWidget *login_btn    = GTK_WIDGET(gtk_builder_get_object(builder, "login_btn"));
+
+    gtk_window_set_transient_for(GTK_WINDOW(dialog), GTK_WINDOW(root_window));
+
+    RelogDialogData *dialog_data = g_new0(RelogDialogData, 1);
+    dialog_data->dialog          = dialog;
+    dialog_data->uname_entry     = uname_entry;
+    dialog_data->passwd_entry    = passwd_entry;
+    dialog_data->cancel_btn      = cancel_btn;
+    dialog_data->login_btn       = login_btn;
+
+    g_signal_connect(cancel_btn, "clicked", G_CALLBACK(on_cancel_relog_clicked), dialog_data);
+    g_signal_connect(login_btn, "clicked", G_CALLBACK(on_login_relog_clicked), dialog_data);
+
+    gtk_window_present(GTK_WINDOW(dialog));
+
+    return G_SOURCE_REMOVE;
 }
 #endif
 
@@ -57,16 +162,20 @@ static void on_login_clicked(GtkButton *button, LoginWindow *self) {
     if (verify_account(uname, passwd)) {
         username = strdup(uname);
 
-        if (!storage_login((char *)uname, (char *)passwd)) {
+        if (storage_login((char *)uname, (char *)passwd)) {
             util_fatal_d("Failed to login user!");
             return;
         }
 
+#ifdef NO_CLOUD
         MainWindow *mainwin = g_object_new(MAIN_WINDOW_TYPE, NULL);
         register_actions(mainwin);
         gtk_window_set_child(GTK_WINDOW(root_window), GTK_WIDGET(mainwin));
 
         util_log(LOG_INFO, "User %s: Login successful", uname);
+#else
+        util_log(LOG_INFO, "Attempting remote login...");
+#endif
     } else
         util_nonfatal_d("Invalid username or password");
 }

@@ -14,6 +14,10 @@
 #include <sodium.h>
 #include <sys/stat.h>
 
+/*
+ * TODO: Migrate to new vault encryption; remove deprecated derive_vault_key
+ */
+
 static char *cmd_prompt = NULL;
 static char *histfile   = NULL;
 
@@ -319,15 +323,8 @@ static int run_login(char *uname) {
             free(username);
         username = strdup(uname);
 
-        if (!storage_load_keys(uname, passwd)) {
-            util_log(LOG_FATAL, "Failed to load user keys!");
-            free(username);
-            username = NULL;
-            return -2;
-        }
-
-        if (!storage_read_user_vault()) {
-            util_log(LOG_FATAL, "Failed to read user vault!");
+        if (storage_login(uname, passwd)) {
+            util_log(LOG_FATAL, "Failed to sync account and load user keys!");
             free(username);
             username = NULL;
             return -2;

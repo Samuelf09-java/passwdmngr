@@ -994,6 +994,8 @@ static void on_confirm_importpasswd_clicked(GtkButton *button, gpointer user_dat
 
     ImportPasswdDialogData *data = (ImportPasswdDialogData *)user_data;
 
+    // TODO: migrate to new key system
+
     char   *passwd = (char *)gtk_editable_get_text(GTK_EDITABLE(data->pass_entry));
     uint8_t key[32];
 

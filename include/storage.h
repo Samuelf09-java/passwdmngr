@@ -74,8 +74,7 @@ int  storage_cancel_cacc();
 bool storage_delete_account(char *uname);
 bool storage_change_passwd(char *uname, char *new_pass);
 
-bool storage_load_keys(const char *uname, char *passwd);
-bool storage_login(char *uname, char *passwd);
+int  storage_login(char *uname, char *passwd);
 void wipe_keys();
 
 uint8_t *get_user_salt();
